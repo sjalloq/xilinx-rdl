@@ -77,7 +77,9 @@ class SystemRDLGenerator:
             except ValueError:
                 pass  # Skip invalid reset values
         
-        f.write(f'        }} {bit_field.name.upper()}{bit_field.bit_range};\n')
+        # Use instance name if available, otherwise use field name
+        instance_name = getattr(bit_field, 'instance_name', bit_field.name)
+        f.write(f'        }} {instance_name.upper()}{bit_field.bit_range};\n')
     
     def _write_addrmap(self, f: TextIO) -> None:
         """Write the address map with all peripheral instances."""
@@ -126,9 +128,5 @@ class SystemRDLGenerator:
         
         # Escape quotes
         clean_desc = clean_desc.replace('"', '\\"')
-        
-        # Limit length for readability
-        if len(clean_desc) > 120:
-            clean_desc = clean_desc[:117] + '...'
         
         return clean_desc.strip()

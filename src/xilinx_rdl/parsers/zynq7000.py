@@ -17,7 +17,8 @@ class Zynq7000Parser(BaseTRMParser):
         
         # Page locations (0-indexed for PyMuPDF)
         self.module_summary_page = 830  # Module Summary table location
-        self.appendix_a_start = 1850    # Start of Appendix A register definitions
+        self.appendix_a_start = 832    # Start of Appendix A register definitions
+        self.appendix_a_end = 1929      # End of Appendix A 
         
         # Compile regex patterns for table detection
         self._compile_patterns()
@@ -54,9 +55,16 @@ class Zynq7000Parser(BaseTRMParser):
         # Step 2: Group modules by peripheral type to create regfiles
         regfile_groups = self._group_modules_by_type(modules)
         
+        # Step 2.5: Build page index for all peripherals in one pass
+        print("\nBuilding page index for all peripherals...")
+        page_index = self._build_peripheral_page_index(modules)
+        print(f"Page index built: {sum(len(pages) for pages in page_index.values())} total page references")
+        
         # Step 3: Extract register definitions for each peripheral type
         for peripheral_type, instances in regfile_groups.items():
-            print(f"\\nExtracting registers for {peripheral_type}...")
+            if peripheral_type not in ["UART"]:
+                continue
+            print(f"\nExtracting registers for {peripheral_type}...")
             
             # Create regfile for this peripheral type
             regfile = RegisterFile(
@@ -65,7 +73,8 @@ class Zynq7000Parser(BaseTRMParser):
             )
             
             # Extract registers (use first instance to get register structure)
-            registers = self._extract_peripheral_registers(peripheral_type, instances[0])
+            # Pass the pre-built page index for efficiency
+            registers = self._extract_peripheral_registers(peripheral_type, instances[0], page_index)
             
             if registers:
                 for register in registers:
@@ -98,6 +107,7 @@ class Zynq7000Parser(BaseTRMParser):
                     soc.add_instance(instance)
             else:
                 print(f"  No registers found for {peripheral_type}")
+                exit(1)
         
         return soc
     
@@ -135,14 +145,14 @@ class Zynq7000Parser(BaseTRMParser):
                             # Handle different table formats - the actual format appears to be:
                             # Name, Type, Address, Description
                             if len(row) >= 4:  # Full format: Name, Type, Address, Description
-                                module_name = ' '.join(row[0].replace('\\n', ' ').strip().split())
-                                module_type = row[1].replace('\\n', ' ').strip()
+                                module_name = ' '.join(row[0].replace('\n', ' ').strip().split())
+                                module_type = row[1].replace('\n', ' ').strip()
                                 starting_address = row[2].strip()  # Address is in column 2
-                                description = row[3].replace('\\n', ' ').strip()
+                                description = row[3].replace('\n', ' ').strip()
                                 register_count = 'Unknown'
                             elif len(row) >= 3:  # Simplified format: Name, Type, Address
-                                module_name = ' '.join(row[0].replace('\\n', ' ').strip().split())
-                                module_type = row[1].replace('\\n', ' ').strip()
+                                module_name = ' '.join(row[0].replace('\n', ' ').strip().split())
+                                module_type = row[1].replace('\n', ' ').strip()
                                 starting_address = row[2].strip()
                                 description = f"{module_name} - {module_type}"
                                 register_count = 'Unknown'
@@ -170,74 +180,22 @@ class Zynq7000Parser(BaseTRMParser):
         return modules
     
     def _parse_module_names(self, module_name: str, module_type: str) -> Tuple[str, str]:
-        """Parse module name and type to generate proper instance and peripheral type names."""
-        # Handle common patterns
-        name_lower = module_name.lower()
-        type_lower = module_type.lower()
-        
-        # Extract instance numbers and base names
-        if 'uart' in name_lower:
-            if 'uart0' in name_lower:
-                return 'UART0', 'UART'
-            elif 'uart1' in name_lower:
-                return 'UART1', 'UART'
+        """Parse module name using regex to extract peripheral type and instance."""
+        # Pattern: peripheral_name + optional digit  
+        match = re.match(r'^([a-zA-Z_]+?)(\d*)$', module_name.lower())
+        if match:
+            peripheral_base = match.group(1).upper()
+            instance_num = match.group(2)
+            
+            if instance_num:
+                return f"{peripheral_base}{instance_num}", peripheral_base
             else:
-                return 'UART', 'UART'
+                return peripheral_base, peripheral_base
         
-        elif 'usb' in name_lower:
-            if 'usb0' in name_lower:
-                return 'USB0', 'USB'
-            elif 'usb1' in name_lower:
-                return 'USB1', 'USB'
-            else:
-                return 'USB', 'USB'
-        
-        elif 'ttc' in name_lower:
-            if 'ttc0' in name_lower:
-                return 'TTC0', 'TTC'
-            elif 'ttc1' in name_lower:
-                return 'TTC1', 'TTC'
-            else:
-                return 'TTC', 'TTC'
-        
-        elif 'gem' in name_lower:
-            if 'gem0' in name_lower:
-                return 'GEM0', 'GEM'
-            elif 'gem1' in name_lower:
-                return 'GEM1', 'GEM'
-            else:
-                return 'GEM', 'GEM'
-        
-        elif 'spi' in name_lower:
-            if 'spi0' in name_lower:
-                return 'SPI0', 'SPI'
-            elif 'spi1' in name_lower:
-                return 'SPI1', 'SPI'
-            else:
-                return 'SPI', 'SPI'
-        
-        elif 'i2c' in name_lower:
-            if 'i2c0' in name_lower:
-                return 'I2C0', 'I2C'
-            elif 'i2c1' in name_lower:
-                return 'I2C1', 'I2C'
-            else:
-                return 'I2C', 'I2C'
-        
-        elif 'gpio' in name_lower:
-            return 'GPIO', 'GPIO'
-        
-        elif 'can' in name_lower:
-            if 'can0' in name_lower:
-                return 'CAN0', 'CAN'
-            elif 'can1' in name_lower:
-                return 'CAN1', 'CAN'
-            else:
-                return 'CAN', 'CAN'
-        
-        # Default: use module name as both instance and type
-        clean_name = module_name.upper().replace(' ', '_')
-        return clean_name, clean_name
+        # Fallback for complex names - use module_name as instance, module_type as peripheral
+        clean_instance = module_name.upper().replace(' ', '_')
+        clean_peripheral = module_type.upper().replace(' ', '_') if module_type else clean_instance
+        return clean_instance, clean_peripheral
     
     def _group_modules_by_type(self, modules: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
         """Group modules by peripheral type."""
@@ -251,208 +209,1082 @@ class Zynq7000Parser(BaseTRMParser):
         
         return groups
     
-    def _extract_peripheral_registers(self, peripheral_type: str, instance_info: Dict[str, Any]) -> List[Register]:
-        """Extract registers for a specific peripheral type."""
-        # Use specialized extractors for peripherals we know work
-        if peripheral_type == 'UART':
-            return self._extract_uart_registers()
-        elif peripheral_type == 'USB':
-            return self._extract_usb_registers()
-        else:
-            # Use generic extractor for other peripherals
-            return self._extract_generic_registers(peripheral_type, instance_info)
+    def _build_peripheral_page_index(self, modules: List[Dict[str, Any]]) -> Dict[str, List[int]]:
+        """Build an index mapping peripheral types to their page ranges using PDF TOC."""
+        page_index = {}
+        
+        # Extract unique module types from modules (these map to TOC sections)
+        module_types = set()
+        peripheral_to_module_type = {}
+        
+        for module in modules:
+            peripheral_type = module.get('peripheral_type', '')
+            module_type = module.get('type', '')
+            
+            if peripheral_type and module_type:
+                # Clean up module type - remove extra spaces and normalize
+                clean_module_type = ' '.join(module_type.split()).upper().replace(' ', '')
+                module_types.add(clean_module_type)
+                peripheral_to_module_type[peripheral_type.upper()] = clean_module_type
+        
+        print(f"  Looking for {len(module_types)} module types from Module Summary:")
+        for peripheral, module_type in sorted(peripheral_to_module_type.items()):
+            print(f"    {peripheral} → {module_type}")
+        
+        # Get PDF table of contents
+        toc = self.doc.get_toc()
+        if not toc:
+            print("  ERROR: No TOC found")
+            exit(1)
+        
+        # Extract peripheral sections from TOC using module types
+        # Look for entries like "Register (module_type) REGISTER_NAME"
+        peripheral_sections = {}
+
+        in_appendix_a = False
+        prev_module_type = None
+        section_pages = dict()
+        for level, title, page in toc:
+
+            if not in_appendix_a:
+                if "Appx. A" in title:
+                    in_appendix_a = True
+                    continue
+                else:
+                    continue  # Skip until we get to the Appendix A section
+            else:
+                if "Appx. B" in title:
+                    in_appendix_a = False
+                    section_pages[prev_module_type]["end"] = page
+                    break
+
+            # First 3 titles of Appendix A are not peripheral blocks.
+            if title in ["Overview", "Acronyms", "Module Summary"]:
+                continue
+
+            if level == 3:
+                if match := re.search(r".+\s\(([A-za-z0-9_]+)\)$", title):
+                    
+                    # Uppercase the module type
+                    module_type = match.group(1).upper()
+                    
+                    # Update the end of the previous section when we find a new one.
+                    if prev_module_type is not None:
+                        section_pages[prev_module_type]["end"] = page
+
+                    # Update 'previous' value and create a new dict entry.
+                    prev_module_type = module_type
+                    section_pages[module_type] = {"start": page, "end": None}
+                else:
+                    print(f"    ERROR: not match on {title}")
+                    exit(1)
+
+        # 
+        module_types_from_toc = section_pages.keys()
+
+        # Find all peripherals that use this module type
+        for peripheral_type, module_type in peripheral_to_module_type.items():
+            module_type_clean = module_type # REVISIT: remove
+            if module_type_clean in module_types_from_toc:
+                if peripheral_type not in peripheral_sections:
+                    peripheral_sections[peripheral_type] = []
+
+                start = section_pages[module_type]["start"]
+                end = section_pages[module_type]["end"]
+                print(f"    Module {module_type_clean}:  start={start} end={end}")
+                for page in range(start,end+1):
+                    peripheral_sections[peripheral_type].append(page)
+
+        # Build page ranges for each peripheral
+        for peripheral_type in peripheral_to_module_type.keys():
+            if peripheral_type in peripheral_sections:
+                pages = sorted(set(peripheral_sections[peripheral_type]))
+                page_index[peripheral_type.lower()] = pages
+                print(f"    {peripheral_type}: {len(pages)} pages from TOC ({pages[0]}-{pages[-1]})")
+            else:
+                print(f"    {peripheral_type}: Not found in TOC")
+                page_index[peripheral_type.lower()] = []
+        
+        total_pages = sum(len(pages) for pages in page_index.values())
+        print(f"  Built page index from TOC: {total_pages} total page references")
+        
+        return page_index
     
-    def _extract_uart_registers(self) -> List[Register]:
-        """Extract UART registers with full bit field support (proven working method)."""
-        print("  Using specialized UART extractor...")
+    
+    def _extract_peripheral_registers(self, peripheral_type: str, instance_info: Dict[str, Any], page_index: Dict[str, List[int]]) -> List[Register]:
+        """Extract registers for a specific peripheral type using generic extraction."""
+        return self._extract_generic_registers(peripheral_type, instance_info, page_index)
+    
+    def _extract_generic_registers(self, peripheral_type: str, instance_info: Dict[str, Any], page_index: Dict[str, List[int]]) -> List[Register]:
+        """Generic register extractor that works across all pages for a peripheral type."""
+        print(f"  Using generic extractor for {peripheral_type}...")
         
         registers = []
-        uart_pages = [1850, 1851]  # Known UART register table pages
+        peripheral_name = instance_info.get('name', '').lower()
+        raw_module_type = instance_info.get('type', '')
+        # Clean module type - remove extra spaces from PDF text wrapping  
+        module_type = raw_module_type.replace(' ', '').upper() if raw_module_type else ''
+
+        print(f"    peripheral_name: {peripheral_name}, type: {peripheral_type}, module_type: {module_type}")
         
-        # Extract register summary tables
-        for page_num in uart_pages:
-            page = self.doc[page_num]
-            tables = list(page.find_tables())
-            
-            for table in tables:
-                table_data = table.extract()
-                
-                # Look for 6-column register summary table
-                if (table_data and len(table_data[0]) == 6 and 
-                    'Register Name' in str(table_data[0]) and 'Address' in str(table_data[0])):
-                    
-                    # Extract register rows (skip header)
-                    for row in table_data[1:]:
-                        if row[0] and row[0].strip():
-                            register = Register(
-                                name=row[0].replace('\\n', '').strip(),
-                                offset=int(row[1], 16) if row[1].startswith('0x') else 0,
-                                size=32,  # Default size
-                                access=row[3].lower() if len(row) > 3 else 'rw',
-                                description=row[5].replace('\\n', ' ').strip() if len(row) > 5 else '',
-                                reset_value=row[4] if len(row) > 4 else None
-                            )
-                            registers.append(register)
+        # Use the pre-built page index to find relevant pages
+        found_pages = set()
         
-        # Extract bit fields for each register
-        bit_fields_map = self._extract_uart_bit_fields()
+        # Look up pages from index using various search terms
+        search_terms = [
+            peripheral_name,
+            peripheral_type.lower(),
+            module_type.lower()
+        ]
         
-        # Associate bit fields with registers
-        for register in registers:
-            if register.name in bit_fields_map:
-                register.bit_fields = bit_fields_map[register.name]
+        for term in search_terms:
+            if term and term in page_index:
+                found_pages.update(page_index[term])
+        
+        # Convert to sorted list
+        found_pages = sorted(list(found_pages))
+        
+        if found_pages:
+            print(f"    Found potential {peripheral_type} content on pages: {found_pages}") 
+        
+        # Extract registers using multi-page approach with correct module type
+        registers = self._extract_registers_from_multiple_pages(found_pages, module_type)
         
         return registers
     
-    def _extract_uart_bit_fields(self) -> Dict[str, List[BitField]]:
-        """Extract UART bit field definitions."""
-        bit_fields = {}
-        
-        # Search known UART bit field pages
-        for page_num in range(1852, 1870):
-            if page_num >= len(self.doc):
-                break
-                
-            page = self.doc[page_num]
-            text = page.get_text()
-            
-            # Find register name from page headers
-            register_name = self._find_register_name_on_page(text)
-            
-            # Look for bit field tables
-            tables = list(page.find_tables())
-            for table in tables:
-                table_data = table.extract()
-                
-                # Check if this is a bit field table
-                if (table_data and len(table_data[0]) >= 5 and 
-                    'Field Name' in str(table_data[0]) and 'Bits' in str(table_data[0]) and
-                    'Type' in str(table_data[0])):
-                    
-                    fields = []
-                    for row in table_data[1:]:
-                        if len(row) >= 5 and row[0] and row[0].strip():
-                            # Parse bit field
-                            field_name = row[0].replace('\\n', ' ').strip()
-                            bits_str = row[1].strip()
-                            field_type = row[2].strip()
-                            reset_value = row[3].strip()
-                            description = row[4].replace('\\n', ' ').strip()
-                            
-                            # Parse bit range
-                            lsb, msb = self._parse_bit_range_string(bits_str)
-                            
-                            if lsb is not None and msb is not None:
-                                bit_field = BitField(
-                                    name=self._clean_field_name(field_name),
-                                    lsb=lsb,
-                                    msb=msb,
-                                    access=self._convert_access_type(field_type),
-                                    reset_value=reset_value,
-                                    description=description
-                                )
-                                fields.append(bit_field)
-                    
-                    if fields and register_name:
-                        bit_fields[register_name] = fields
-                        break
-        
-        return bit_fields
-    
-    def _extract_usb_registers(self) -> List[Register]:
-        """Extract USB registers (known working from legacy implementation)."""
-        print("  Using specialized USB extractor...")
-        
+    def _extract_registers_from_multiple_pages(self, page_numbers: List[int], peripheral_type: str) -> List[Register]:
+        """Extract registers using two-stage approach: discovery then processing."""
         registers = []
-        usb_pages = [1871, 1872, 1873]  # Known USB register table pages
         
-        for page_num in usb_pages:
+        try:
+            # Stage 1: Discover all register headings
+            register_headings = self._discover_register_headings(page_numbers, peripheral_type)
+            print(f"    Stage 1: Found {len(register_headings)} register headings")
+            
+            # Stage 2: Process each register individually
+            for reg_heading in register_headings:
+                register = self._process_individual_register(reg_heading, page_numbers)
+                if register:
+                    registers.append(register)
+                else:
+                    print(f"      Warning: Failed to process register {reg_heading['name']}")
+            
+            print(f"    Stage 2: Successfully processed {len(registers)} registers")
+                    
+        except Exception as e:
+            print(f"    Error in two-stage extraction for {peripheral_type}: {e}")
+            
+        return registers
+    
+    def _discover_register_headings(self, page_numbers: List[int], peripheral_type: str) -> List[Dict[str, Any]]:
+        """Stage 1: Discover all register headings and their locations."""
+        register_headings = []
+        
+        for page_num in page_numbers:
             if page_num >= len(self.doc):
                 continue
                 
             page = self.doc[page_num]
+            text = page.get_text()
+            lines = text.split('\n')
+            
+            for line_num, line in enumerate(lines):
+                line = line.strip()
+                if not line:
+                    continue
+                
+                # Look for register section headings
+                if self._is_register_section_heading(line, peripheral_type):
+                    reg_name = self._extract_register_name_from_heading(line)
+                    if reg_name:
+                        register_headings.append({
+                            'name': reg_name,
+                            'page_num': page_num,
+                            'line_num': line_num,
+                            'heading_text': line
+                        })
+                        print(f"      Found register: {reg_name} on page {page_num}")
+        
+        return register_headings
+    
+    def _process_individual_register(self, reg_heading: Dict[str, Any], page_numbers: List[int]) -> Optional[Register]:
+        """Stage 2: Process an individual register to extract complete definition."""
+        reg_name = reg_heading['name']
+        start_page = reg_heading['page_num']
+        
+        print(f"      Processing register: {reg_name}")
+        
+        # Search current page and next page for register content
+        search_pages = [start_page]
+        if start_page + 1 in page_numbers:
+            search_pages.append(start_page + 1)
+        
+        register_summary = {}
+        register_description = ""
+        bit_fields = []
+        
+        for page_num in search_pages:
+            if page_num >= len(self.doc):
+                continue
+                
+            page = self.doc[page_num]
+            text = page.get_text()
             tables = list(page.find_tables())
             
-            for table in tables:
-                table_data = table.extract()
+            # Extract register summary info
+            if not register_summary:
+                register_summary = self._extract_register_summary_from_text(text, reg_name)
+            
+            # Extract register description
+            if not register_description:
+                register_description = self._extract_register_description_from_text(text, reg_name)
+            
+            # Find bit field table for this specific register
+            if not bit_fields:
+                bit_field_table = self._find_bit_field_table_for_specific_register(tables, text, reg_name)
+                if bit_field_table:
+                    bit_fields = self._parse_bit_field_table(bit_field_table.extract())
+                    break  # Found the table, stop searching
+        
+        # Create register if we have the minimum required info
+        if register_summary or bit_fields:
+            # Use register name from heading as fallback
+            display_name = register_summary.get('software_name', reg_name)
+            offset = register_summary.get('offset', 0)
+            description = register_summary.get('description', register_description)
+            
+            register = Register(
+                name=display_name,
+                offset=offset,
+                size=32,
+                access='rw',
+                description=description
+            )
+            
+            # Add bit fields
+            for bit_field in bit_fields:
+                register.add_bit_field(bit_field)
+            
+            print(f"        Created register: {display_name} with {len(bit_fields)} bit fields")
+            return register
+        else:
+            print(f"        Failed to find content for register: {reg_name}")
+            return None
+    
+    def _extract_register_summary_from_text(self, text: str, reg_name: str) -> Dict[str, Any]:
+        """Extract register summary information from text block."""
+        summary = {}
+        lines = text.split('\n')
+        
+        # Look for the register summary block after the register name
+        in_summary = False
+        for i, line in enumerate(lines):
+            line = line.strip()
+            
+            # Start looking after we find the register name
+            if reg_name in line:
+                in_summary = True
+                continue
+            
+            if in_summary:
+                # Stop if we hit another register or major heading
+                if line.startswith('Register ') and reg_name not in line:
+                    break
                 
-                # Look for USB register summary table
-                if (table_data and len(table_data[0]) >= 3):
-                    for row in table_data[1:]:  # Skip header
-                        if row[0] and row[0].strip() and len(row) >= 2:
-                            register = Register(
-                                name=row[0].replace('\\n', '').strip(),
-                                offset=int(row[1], 16) if row[1].startswith('0x') else 0,
-                                size=32,
-                                access='rw',  # Default
-                                description=row[2].replace('\\n', ' ').strip() if len(row) > 2 else ''
+                # Parse key-value pairs
+                if ':' in line or '\t' in line:
+                    # Handle "Name: VALUE" or "Name\tVALUE" format
+                    if ':' in line:
+                        key, value = line.split(':', 1)
+                    else:
+                        parts = line.split('\t')
+                        if len(parts) >= 2:
+                            key, value = parts[0], parts[1]
+                        else:
+                            continue
+                    
+                    key = key.strip().lower().replace(' ', '_')
+                    value = value.strip()
+                    
+                    if key == 'software_name':
+                        summary['software_name'] = value
+                    elif key in ['relative_address', 'address']:
+                        if value.startswith('0x'):
+                            try:
+                                summary['offset'] = int(value, 16)
+                            except ValueError:
+                                pass
+                    elif key == 'description':
+                        summary['description'] = value
+        
+        return summary
+    
+    def _extract_register_description_from_text(self, text: str, reg_name: str) -> str:
+        """Extract register description from free-flowing text."""
+        lines = text.split('\n')
+        
+        # Look for descriptive text after "Register REGNAME Details"
+        details_pattern = f"Register {reg_name} Details"
+        found_details = False
+        description_lines = []
+        
+        for line in lines:
+            line = line.strip()
+            
+            if details_pattern in line:
+                found_details = True
+                continue
+            
+            if found_details:
+                # Stop at next register or major heading
+                if line.startswith('Register ') or line.startswith('Field Name'):
+                    break
+                
+                # Collect descriptive text (skip empty lines and key-value pairs)
+                if line and ':' not in line and not line.isupper():
+                    description_lines.append(line)
+        
+        return ' '.join(description_lines).strip()
+    
+    def _find_bit_field_table_for_specific_register(self, tables, text: str, reg_name: str) -> Optional[any]:
+        """Find bit field table that belongs to a specific register."""
+        # Look for bit field table pattern
+        for table in tables:
+            table_data = table.extract()
+            if not table_data or len(table_data) < 2:
+                continue
+                
+            header_row = str(table_data[0]).lower()
+            
+            # Check if this is a bit field table
+            if (any(term in header_row for term in ['field name']) and
+                any(term in header_row for term in ['bits']) and
+                any(term in header_row for term in ['type']) and
+                len(table_data[0]) >= 4):
+                
+                # Check if this table belongs to our register
+                if self._table_belongs_to_register(table_data, text, reg_name):
+                    return table
+        
+        return None
+    
+    def _table_belongs_to_register(self, table_data, text: str, reg_name: str) -> bool:
+        """Check if a bit field table belongs to a specific register."""
+        # Method 1: Look for register name patterns in bit field names
+        reg_base = reg_name.replace('_OFFSET', '').replace('XUARTPS_', '')
+        
+        for row in table_data[1:]:  # Skip header
+            if row and len(row) > 0:
+                field_name = str(row[0]).upper()
+                
+                # Check if field name contains register base name
+                if reg_base in field_name or reg_name.replace('_OFFSET', '') in field_name:
+                    return True
+                
+                # Check for common register abbreviations
+                if reg_name == 'XUARTPS_CR_OFFSET' and any(term in field_name for term in ['CR_', 'STOPBRK', 'STARTBRK', 'TX_', 'RX_']):
+                    return True
+                elif reg_name == 'XUARTPS_IER_OFFSET' and 'IXR_' in field_name:
+                    return True
+                elif reg_name == 'XUARTPS_FIFO_OFFSET' and 'FIFO' in field_name:
+                    return True
+                elif reg_name == 'Baud_rate_divider_reg0' and 'BDIV' in field_name:
+                    return True
+        
+        # Method 2: Look for register name in surrounding text context
+        text_upper = text.upper()
+        reg_patterns = [reg_name.upper(), reg_name.replace('_OFFSET', '').upper()]
+        
+        for pattern in reg_patterns:
+            if pattern in text_upper:
+                return True
+        
+        # Method 3: Default to first bit field table found after register heading
+        # This is a fallback for registers with unique field names
+        return True
+    
+    def _parse_registers_with_state_machine(self, page_numbers: List[int], peripheral_type: str) -> List[Register]:
+        """Parse registers using state machine following: Section heading -> Summary -> Details heading -> Text -> Bit field table."""
+        registers = []
+        
+        # State machine states
+        STATE_LOOKING = 'looking'           # Looking for register section heading
+        STATE_IN_SUMMARY = 'in_summary'     # Parsing register summary block
+        STATE_FOUND_DETAILS = 'details'     # Found "Register X Details" heading
+        STATE_IN_TEXT = 'in_text'           # Reading descriptive text
+        STATE_READY_FOR_TABLE = 'ready'     # Ready to parse bit field table
+        
+        state = STATE_LOOKING
+        current_register = None
+        current_summary = {}
+        current_description = ""
+        
+        for page_num in page_numbers:
+            if page_num >= len(self.doc):
+                continue
+                
+            page = self.doc[page_num]
+            text = page.get_text()
+            lines = text.split('\n')
+            tables = list(page.find_tables())
+            
+            for i, line in enumerate(lines):
+                line = line.strip()
+                if not line:
+                    continue
+                    
+                print(f"Type={peripheral_type} Reg={current_register} State={state} Page={page_num}: {line}")
+                # Check for new register heading in any state (to handle consecutive registers)
+                if self._is_register_section_heading(line, peripheral_type):
+                    # If we were processing a previous register, try to complete it first
+                    if current_register and state in [STATE_READY_FOR_TABLE, STATE_FOUND_DETAILS]:
+                        bit_field_table = self._find_bit_field_table_on_page(tables)
+                        if bit_field_table:
+                            register = self._create_register_from_summary_and_table(
+                                current_summary, current_description, bit_field_table
                             )
+                            if register:
+                                registers.append(register)
+                    
+                    # Start new register
+                    reg_name = self._extract_register_name_from_heading(line)
+                    if reg_name:
+                        current_register = reg_name
+                        current_summary = {'reg_name': reg_name}
+                        current_description = ""
+                        state = STATE_IN_SUMMARY
+                        continue
+                
+                # State: Parsing register summary block
+                elif state == STATE_IN_SUMMARY:
+                    if self._is_register_details_heading(line, current_register):
+                        # Found "Register REG_NAME Details" - move to next state
+                        state = STATE_FOUND_DETAILS
+                        continue
+                    else:
+                        # Parse summary line (Name\tValue format)
+                        self._parse_summary_line(line, current_summary)
+                
+                # State: Found details heading, expecting text (or directly a table)
+                elif state == STATE_FOUND_DETAILS:
+                    if line and not self._is_heading(line):
+                        current_description = line
+                        state = STATE_IN_TEXT
+                        continue
+                    else:
+                        # No descriptive text found, check for bit field table
+                        state = STATE_READY_FOR_TABLE
+                
+                # State: Reading descriptive text
+                elif state == STATE_IN_TEXT:
+                    if line and not self._is_heading(line):
+                        current_description += " " + line
+                    else:
+                        # End of text, ready for table
+                        state = STATE_READY_FOR_TABLE
+                        
+            # Check for bit field tables on this page when in appropriate states
+            if (state in [STATE_READY_FOR_TABLE, STATE_FOUND_DETAILS] and current_register):
+                bit_field_table = self._find_bit_field_table_on_page(tables)
+                if bit_field_table:
+                    # Found bit field table - create complete register
+                    register = self._create_register_from_summary_and_table(
+                        current_summary, current_description, bit_field_table
+                    )
+                    if register:
+                        registers.append(register)
+                    
+                    # Reset state for next register
+                    state = STATE_LOOKING
+                    current_register = None
+                    current_summary = {}
+                    current_description = ""
+        
+        return registers
+    
+    def _is_register_section_heading(self, line: str, peripheral_type: str) -> bool:
+        """Check if line is a register section heading like 'Register (UART) XUARTPS_CR_OFFSET'."""
+        pattern = f'Register \\({peripheral_type.upper()}\\)'
+        return re.search(pattern, line, re.IGNORECASE) is not None
+    
+    def _extract_register_name_from_heading(self, line: str) -> str:
+        """Extract register name from heading like 'Register (UART) XUARTPS_CR_OFFSET'."""
+        # Look for pattern after ") "
+        match = re.search(r'Register \([^)]+\)\s+(.+)', line, re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+        return ""
+    
+    def _is_register_details_heading(self, line: str, reg_name: str) -> bool:
+        """Check if line is 'Register REG_NAME Details'."""
+        if reg_name:
+            pattern = f'Register {re.escape(reg_name)} Details'
+            return re.search(pattern, line, re.IGNORECASE) is not None
+        return False
+    
+    def _is_heading(self, line: str) -> bool:
+        """Check if line appears to be a heading."""
+        return (line.startswith('Register ') or 
+                'Details' in line or
+                line.isupper() and len(line) > 10)
+    
+    def _parse_summary_line(self, line: str, summary: Dict[str, str]) -> None:
+        """Parse a summary line like 'Software Name    BAUDGEN'."""
+        # Look for key-value pairs separated by tabs/spaces
+        if '\t' in line:
+            parts = line.split('\t', 1)
+        elif '  ' in line:  # Multiple spaces
+            parts = re.split(r'\s{2,}', line, 1)
+        else:
+            return
+            
+        if len(parts) == 2:
+            key = parts[0].strip().lower().replace(' ', '_')
+            value = parts[1].strip()
+            summary[key] = value
+    
+    def _find_bit_field_table_on_page(self, tables) -> Optional[any]:
+        """Find bit field table on current page."""
+        for table in tables:
+            table_data = table.extract()
+            if table_data and len(table_data) > 0:
+                header_row = str(table_data[0]).lower()
+                if (any(term in header_row for term in ['field name']) and
+                    any(term in header_row for term in ['bits']) and
+                    any(term in header_row for term in ['type'])):
+                    return table
+        return None
+    
+    def _create_register_from_summary_and_table(self, summary: Dict[str, str], description: str, bit_field_table) -> Optional[Register]:
+        """Create a complete register from summary info and bit field table."""
+        try:
+            # Extract key info from summary
+            reg_name = summary.get('reg_name', '')
+            software_name = summary.get('software_name', '')
+            relative_address = summary.get('relative_address', '0x0')
+            
+            # Parse address
+            offset = 0
+            if relative_address.startswith('0x'):
+                try:
+                    offset = int(relative_address, 16)
+                except ValueError:
+                    pass
+            
+            # Use software name if available, otherwise clean reg name
+            display_name = software_name if software_name else reg_name
+            
+            # Create register
+            register = Register(
+                name=display_name,
+                offset=offset,
+                size=32,
+                access='rw',
+                description=description.strip()
+            )
+            
+            # Parse bit field table
+            table_data = bit_field_table.extract()
+            if table_data:
+                bit_fields = self._parse_bit_field_table(table_data)
+                for bit_field in bit_fields:
+                    register.add_bit_field(bit_field)
+            
+            return register
+            
+        except Exception as e:
+            print(f"      Error creating register from summary: {e}")
+            return None
+    
+    def _build_complete_register_from_pages(self, reg_info: Dict[str, any], page_numbers: List[int], peripheral_type: str) -> Optional[Register]:
+        """Build a complete register by searching for its bit field table across multiple pages."""
+        try:
+            # Find bit field table for this register across all pages
+            bit_fields = []
+            register_description = reg_info.get('description', '')
+            
+            for page_num in page_numbers:
+                if page_num >= len(self.doc):
+                    continue
+                    
+                page = self.doc[page_num]
+                tables = list(page.find_tables())
+                text = page.get_text()
+                
+                # Look for bit field table for this register on any page
+                page_bit_fields = self._find_bit_fields_for_register(reg_info, tables, text)
+                if page_bit_fields:
+                    bit_fields.extend(page_bit_fields)
+                    
+                    # Also extract additional description from this page
+                    page_description = self._extract_register_description(reg_info, text)
+                    if page_description and len(page_description) > len(register_description):
+                        register_description = page_description
+                    break
+            
+            # Create register
+            register = Register(
+                name=reg_info['register_id'],
+                offset=reg_info['offset'],
+                size=32,  # Default size
+                access='rw',  # Default access, could be enhanced
+                description=register_description
+            )
+            
+            # Add bit fields
+            for bit_field in bit_fields:
+                register.add_bit_field(bit_field)
+            
+            return register
+            
+        except Exception as e:
+            print(f"      Error building register {reg_info.get('register_id', 'unknown')}: {e}")
+            return None
+    
+    def _page_contains_register_details(self, reg_info: Dict[str, any], text: str) -> bool:
+        """Check if a page contains detailed information for a specific register."""
+        register_names = [reg_info['raw_name'], reg_info['clean_name'], reg_info['register_id']]
+        
+        # Look for "Register REGNAME Details" pattern
+        text_lower = text.lower()
+        for name in register_names:
+            name_lower = name.lower()
+            # Check for "Register NAME Details" pattern
+            if f"register {name_lower} details" in text_lower:
+                return True
+            # Also check for register name appearing with "details" nearby
+            if name_lower in text_lower and 'details' in text_lower:
+                # Make sure they're reasonably close (within 100 characters)
+                name_pos = text_lower.find(name_lower)
+                details_pos = text_lower.find('details')
+                if name_pos >= 0 and details_pos >= 0 and abs(name_pos - details_pos) < 100:
+                    return True
+        
+        return False
+    
+    def _extract_registers_from_page(self, page_num: int, peripheral_type: str) -> List[Register]:
+        """Extract register information from a specific page using proper two-stage parsing."""
+        registers = []
+        
+        try:
+            page = self.doc[page_num]
+            tables = list(page.find_tables())
+            text = page.get_text()
+            
+            # Stage 1: Find Register Summary table (lists all registers with addresses)
+            register_summary = self._find_register_summary_table(tables)
+            if register_summary:
+                # Parse register definitions from summary
+                summary_registers = self._parse_register_summary_table(register_summary)
+                
+                # Stage 2: For each register, find its detailed bit field definition
+                for reg_info in summary_registers:
+                    register = self._build_complete_register(reg_info, tables, text, page_num)
+                    if register:
+                        registers.append(register)
+            else:
+                # Fallback: try to extract individual registers if no summary found
+                registers = self._extract_individual_registers(tables, text)
+                                
+        except Exception as e:
+            print(f"      Error processing page {page_num}: {e}")
+        
+        return registers
+    
+    def _find_register_summary_table(self, tables) -> Optional[any]:
+        """Find the Register Summary table that lists all registers with addresses."""
+        for table in tables:
+            table_data = table.extract()
+            if not table_data or len(table_data) < 2:
+                continue
+                
+            header_row = str(table_data[0]).lower()
+            
+            # Look for Register Summary table patterns (Register Name + Address columns)
+            if (any(term in header_row for term in ['register name']) and
+                any(term in header_row for term in ['address', 'offset']) and
+                len(table_data[0]) >= 3):
+                return table
+        
+        return None
+    
+    def _parse_register_summary_table(self, table) -> List[Dict[str, any]]:
+        """Parse the Register Summary table to extract basic register info."""
+        registers = []
+        table_data = table.extract()
+        
+        if not table_data or len(table_data) < 2:
+            return registers
+            
+        for row in table_data[1:]:  # Skip header
+            if self._is_valid_register_row(row):
+                reg_info = self._parse_register_summary_row_new(row)
+                if reg_info:
+                    registers.append(reg_info)
+        
+        return registers
+    
+    def _parse_register_summary_row_new(self, row: List[str]) -> Optional[Dict[str, any]]:
+        """Parse a row from Register Summary table."""
+        try:
+            clean_row = []
+            for cell in row:
+                if cell:
+                    cleaned = str(cell).replace('\n', ' ').replace('\\r', ' ')
+                    cleaned = ' '.join(cleaned.split())
+                    clean_row.append(cleaned)
+                else:
+                    clean_row.append('')
+            
+            if len(clean_row) < 2:
+                return None
+                
+            raw_name = clean_row[0].strip()
+            if not raw_name or len(raw_name) < 2:
+                return None
+            
+            # Clean register name and extract ID
+            name = raw_name.replace(' ', '')
+            register_id = name
+            
+            paren_match = re.search(r'\(([^)]+)\)$', name)
+            if paren_match:
+                register_id = paren_match.group(1)
+                name = re.sub(r'\s*\([^)]+\)$', '', raw_name).replace(' ', '')
+            
+            # Find address/offset
+            offset = 0
+            for i in range(1, min(4, len(clean_row))):
+                addr_str = clean_row[i].strip()
+                if addr_str.startswith('0x'):
+                    try:
+                        offset = int(addr_str, 16)
+                        break
+                    except ValueError:
+                        continue
+            
+            # Extract description (usually last column)
+            description = ''
+            if len(clean_row) > 2:
+                desc_candidate = clean_row[-1].strip()
+                if len(desc_candidate) > 5 and not desc_candidate.startswith('0x'):
+                    description = desc_candidate
+            
+            return {
+                'raw_name': raw_name,
+                'clean_name': name,
+                'register_id': register_id,
+                'offset': offset,
+                'description': description
+            }
+            
+        except Exception as e:
+            print(f"      Error parsing register summary row {row}: {e}")
+            return None
+    
+    def _build_complete_register(self, reg_info: Dict[str, any], tables, text: str, page_num: int) -> Optional[Register]:
+        """Build a complete register with bit fields from register info and detailed tables."""
+        try:
+            # Find bit field table for this register
+            bit_fields = self._find_bit_fields_for_register(reg_info, tables, text)
+            
+            # Extract additional description from free-flowing text
+            full_description = self._extract_register_description(reg_info, text)
+            
+            # Create register with bit fields
+            register = Register(
+                name=reg_info['register_id'],
+                offset=reg_info['offset'],
+                size=32,  # Default size
+                access='rw',  # Default access
+                description=full_description or reg_info['description']
+            )
+            
+            # Add bit fields if found
+            for bit_field in bit_fields:
+                register.add_bit_field(bit_field)
+            
+            return register
+            
+        except Exception as e:
+            print(f"      Error building complete register for {reg_info.get('register_id', 'unknown')}: {e}")
+            return None
+    
+    def _find_bit_fields_for_register(self, reg_info: Dict[str, any], tables, text: str) -> List:
+        """Find bit field definitions for a specific register."""
+        bit_fields = []
+        
+        # Look for bit field table (Field Name, Bits, Type, Reset, Description)
+        for table in tables:
+            table_data = table.extract()
+            if not table_data or len(table_data) < 2:
+                continue
+                
+            header_row = str(table_data[0]).lower()
+            
+            # Check if this is a bit field table (Field Name + Bits + Type columns)
+            if (any(term in header_row for term in ['field name']) and
+                any(term in header_row for term in ['bits']) and
+                any(term in header_row for term in ['type']) and
+                len(table_data[0]) >= 4):
+                
+                # Check if this table is for our register by looking at surrounding text
+                if self._is_bit_field_table_for_register(reg_info, table, text):
+                    bit_fields = self._parse_bit_field_table(table_data)
+                    break
+        
+        return bit_fields
+    
+    def _is_bit_field_table_for_register(self, reg_info: Dict[str, any], table, text: str) -> bool:
+        """Check if a bit field table belongs to a specific register."""
+        register_names = [reg_info['raw_name'], reg_info['clean_name'], reg_info['register_id']]
+        
+        # Look for register name patterns in the bit field table data itself
+        table_data = table.extract()
+        if table_data:
+            for row in table_data:
+                for cell in row:
+                    if cell:
+                        cell_str = str(cell).upper()
+                        for name in register_names:
+                            # Look for register name components in bit field names
+                            # e.g., "XUARTPS_CR_STOPBRK" contains "CR" from "XUARTPS_CR_OFFSET"
+                            if name.upper() in cell_str:
+                                return True
+                            
+                            # Also check for abbreviated patterns
+                            # e.g., "STOPBRK" might be a field in "XUARTPS_CR_OFFSET"
+                            if '_CR_' in name.upper() and '_CR_' in cell_str:
+                                return True
+        
+        # Fallback: look for register name in surrounding text
+        text_lower = text.lower()
+        for name in register_names:
+            if name.lower() in text_lower:
+                return True
+        
+        return False  # Don't default to true - be more selective
+    
+    def _parse_bit_field_table(self, table_data) -> List:
+        """Parse bit field table data into BitField objects."""
+        from ..core.models import BitField
+        
+        bit_fields = []
+        
+        for row in table_data[1:]:  # Skip header
+            try:
+                if not row or len(row) < 3:
+                    continue
+                    
+                # Clean row data
+                clean_row = []
+                for cell in row:
+                    if cell:
+                        cleaned = str(cell).replace('\n', ' ').replace('\\r', ' ')
+                        cleaned = ' '.join(cleaned.split())
+                        clean_row.append(cleaned)
+                    else:
+                        clean_row.append('')
+                
+                raw_field_name = clean_row[0].strip()
+                if not raw_field_name or len(raw_field_name) < 1:
+                    continue
+                
+                # Parse field name: "XUARTPS_CR_STOPBRK (STOPBRK)" -> name="XUARTPS_CR_STOPBRK", instance="STOPBRK"
+                field_name = raw_field_name
+                instance_name = raw_field_name
+                
+                # Extract instance name from parentheses
+                paren_match = re.search(r'\(([^)]+)\)$', raw_field_name)
+                if paren_match:
+                    instance_name = paren_match.group(1)
+                    field_name = re.sub(r'\s*\([^)]+\)$', '', raw_field_name).replace(' ', '').replace('\n', '')
+                else:
+                    # Clean up field name (remove line breaks and extra spaces)
+                    field_name = field_name.replace('\n', '').replace(' ', '_')
+                
+                # Parse bit range (e.g., "8:8", "7:0")
+                bit_range = clean_row[1].strip() if len(clean_row) > 1 else ""
+                msb = lsb = 0
+                if ':' in bit_range:
+                    try:
+                        parts = bit_range.split(':')
+                        msb = int(parts[0])
+                        lsb = int(parts[1])
+                    except ValueError:
+                        pass
+                elif bit_range.isdigit():
+                    msb = lsb = int(bit_range)
+                
+                # Parse access type
+                access = 'rw'  # default
+                if len(clean_row) > 2:
+                    type_str = clean_row[2].lower().strip()
+                    if type_str in ['rw', 'ro', 'wo', 'r/w', 'r/o', 'w/o']:
+                        access = type_str.replace('/', '')
+                
+                # Parse description
+                description = ''
+                if len(clean_row) > 4:
+                    description = clean_row[4].strip()
+                elif len(clean_row) > 3:
+                    description = clean_row[3].strip()
+                
+                # Parse reset value
+                reset_value = '0'  # default
+                if len(clean_row) > 3:
+                    reset_str = clean_row[3].strip()
+                    if reset_str and reset_str.lower() != 'description':
+                        reset_value = reset_str
+
+                print(f"desc={description}")
+                
+                bit_field = BitField(
+                    name=field_name,  # Full name: "XUARTPS_CR_STOPBRK"
+                    msb=msb,
+                    lsb=lsb,
+                    access=access,
+                    reset_value=reset_value,
+                    description=description
+                )
+                # Store instance name for SystemRDL generation
+                bit_field.instance_name = instance_name  # "STOPBRK"
+                
+                bit_fields.append(bit_field)
+                
+            except Exception as e:
+                print(f"        Error parsing bit field row {row}: {e}")
+                continue
+        
+        return bit_fields
+    
+    def _extract_register_description(self, reg_info: Dict[str, any], text: str) -> str:
+        """Extract free-flowing register description from text."""
+        # For now, use the summary description
+        # TODO: Could be enhanced to extract detailed text between summary and bit field table
+        return reg_info.get('description', '')
+    
+    def _extract_individual_registers(self, tables, text: str) -> List[Register]:
+        """Fallback method to extract individual registers when no summary table found."""
+        # This is the old logic as fallback
+        registers = []
+        
+        for table in tables:
+            table_data = table.extract()
+            if not table_data or len(table_data) < 2:
+                continue
+                
+            header_row = str(table_data[0]).lower()
+            
+            # Look for any register-like tables
+            if any(keyword in header_row for keyword in ['register', 'name', 'address', 'offset']):
+                for row in table_data[1:]:
+                    if self._is_valid_register_row(row):
+                        register = self._parse_register_summary_row(row, len(table_data[0]))
+                        if register:
                             registers.append(register)
         
         return registers
     
-    def _extract_generic_registers(self, peripheral_type: str, instance_info: Dict[str, Any]) -> List[Register]:
-        """Generic register extractor for other peripheral types."""
-        print(f"  Using generic extractor for {peripheral_type}...")
+    def _is_valid_register_row(self, row: List[str]) -> bool:
+        """Check if a table row represents a valid register."""
+        if not row or len(row) < 2:
+            return False
+            
+        first_col = str(row[0]).strip()
+        second_col = str(row[1]).strip()
         
-        # For now, return empty list - will implement as needed
-        # This is where we'd add more specialized extractors
-        return []
+        # Must have non-empty first column
+        if not first_col or len(first_col) < 2:
+            return False
+            
+        # Skip obvious non-register rows
+        skip_patterns = ['total', 'note:', 'table', 'register name', 'offset', 'bits', 'field']
+        if any(pattern in first_col.lower() for pattern in skip_patterns):
+            return False
+            
+        # Second column should be address, number, or description
+        return True
     
-    def _find_register_name_on_page(self, text: str) -> Optional[str]:
-        """Find register name from page headers."""
-        lines = text.split('\\n')
-        
-        for line in lines:
-            if 'Register (UART)' in line and 'XUARTPS_' in line:
-                match = re.search(r'XUARTPS_\\w+_OFFSET', line)
-                if match:
-                    return match.group()
-        
-        return None
-    
-    def _parse_bit_range_string(self, bits_str: str) -> Tuple[Optional[int], Optional[int]]:
-        """Parse bit range string like '31:24' or '5' into (lsb, msb)."""
-        if ':' in bits_str:
-            parts = bits_str.split(':')
-            try:
-                msb = int(parts[0])
-                lsb = int(parts[1])
-                return lsb, msb
-            except ValueError:
-                return None, None
-        else:
-            try:
-                bit = int(bits_str)
-                return bit, bit
-            except ValueError:
-                return None, None
-    
-    def _clean_field_name(self, field_name: str) -> str:
-        """Clean field name for SystemRDL compatibility."""
-        # Remove prefixes and clean up
-        name = field_name.replace('XUARTPS_CR_', '').replace('XUARTPS_MR_', '').replace('XUARTPS_', '')
-        
-        # Extract name from parentheses if present
-        if '(' in name and ')' in name:
-            match = re.search(r'\\(([^)]+)\\)', name)
-            if match:
-                name = match.group(1)
-        
-        # Clean up spaces and return uppercase
-        name = name.replace(' ', '_').upper()
-        
-        # Handle reserved fields
-        if name.lower() == 'reserved':
-            return 'RESERVED'
-        
-        return name
+    def _parse_register_summary_row(self, row: List[str], num_cols: int) -> Optional[Register]:
+        """Parse a register summary table row into a Register object."""
+        try:
+            # Clean up row data - handle newlines and normalize whitespace
+            clean_row = []
+            for cell in row:
+                if cell:
+                    cleaned = str(cell).replace('\n', ' ').replace('\\r', ' ')
+                    cleaned = ' '.join(cleaned.split())  # Normalize whitespace
+                    clean_row.append(cleaned)
+                else:
+                    clean_row.append('')
+            
+            raw_name = clean_row[0].strip()
+            if not raw_name:
+                return None
+            
+            # Clean register name - remove spaces from line wrapping and extract ID from parentheses
+            # Pattern: "XUSBPS_CMD_SUTW_ MASK (SUTW)" -> name="XUSBPS_CMD_SUTW_MASK", id="SUTW"
+            name = raw_name.replace(' ', '')  # Remove all spaces from wrapping
+            register_id = name  # Default ID is the cleaned name
+            
+            # Extract ID from parentheses if present
+            paren_match = re.search(r'\(([^)]+)\)$', name)
+            if paren_match:
+                register_id = paren_match.group(1)
+                name = re.sub(r'\s*\([^)]+\)$', '', raw_name).replace(' ', '')  # Remove parentheses part
+            
+            # Parse offset - look for hex address in first few columns
+            offset = 0
+            for i in range(1, min(4, len(clean_row))):
+                addr_str = clean_row[i].strip()
+                if addr_str.startswith('0x'):
+                    try:
+                        offset = int(addr_str, 16)
+                        break
+                    except ValueError:
+                        continue
+            
+            # Extract description - usually last column or second column
+            description = ''
+            if len(clean_row) > 2:
+                # Try last column first
+                desc_candidate = clean_row[-1].strip()
+                if len(desc_candidate) > 5 and not desc_candidate.startswith('0x'):
+                    description = desc_candidate
+                elif len(clean_row) > 2:
+                    # Try second column
+                    desc_candidate = clean_row[2].strip()
+                    if len(desc_candidate) > 5 and not desc_candidate.startswith('0x'):
+                        description = desc_candidate
+            
+            # Extract access type if available
+            access = 'rw'  # default
+            for col in clean_row:
+                col_lower = col.lower().strip()
+                if col_lower in ['rw', 'ro', 'wo', 'r/w', 'r/o', 'w/o', 'mixed']:
+                    access = col_lower.replace('/', '').replace('mixed', 'rw')
+                    break
+            
+            register = Register(
+                name=register_id,  # Use the extracted ID for the register name
+                offset=offset,
+                size=32,  # Default size
+                access=access,
+                description=description if description else ""  # Keep full description
+            )
+            
+            return register
+            
+        except Exception as e:
+            print(f"      Error parsing register row {row}: {e}")
+            return None
     
     def _convert_access_type(self, access: str) -> str:
         """Convert TRM access type to standard access type."""
         access_map = {
             'rw': 'rw',
-            'ro': 'ro',
+            'ro': 'ro', 
             'wo': 'wo',
             'wtc': 'rw',  # Write to clear
             'w1c': 'rw',  # Write 1 to clear

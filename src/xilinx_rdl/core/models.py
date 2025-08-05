@@ -58,6 +58,10 @@ class Register:
                 cleaned = "_".join(parts[1:])
         
         return cleaned.upper()
+    
+    def add_bit_field(self, bit_field: 'BitField') -> None:
+        """Add a bit field to this register."""
+        self.bit_fields.append(bit_field)
 
 
 @dataclass 
