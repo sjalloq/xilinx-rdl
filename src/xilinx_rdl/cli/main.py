@@ -1,0 +1,113 @@
+"""Main CLI entry point."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from ..parsers.zynq7000 import Zynq7000Parser
+from ..core.systemrdl import SystemRDLGenerator
+
+
+def main():
+    """Main CLI function."""
+    parser = argparse.ArgumentParser(
+        description="Parse Xilinx TRM and generate SystemRDL",
+        prog="xilinx-rdl"
+    )
+    
+    parser.add_argument(
+        "trm_path",
+        help="Path to the TRM file (PDF)"
+    )
+    
+    parser.add_argument(
+        "-o", "--output",
+        default="output.rdl", 
+        help="Output SystemRDL file path (default: output.rdl)"
+    )
+    
+    parser.add_argument(
+        "--soc-type",
+        choices=["zynq7000"],
+        default="zynq7000",
+        help="SoC type (default: zynq7000)"
+    )
+    
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Validate extraction results"
+    )
+    
+    parser.add_argument(
+        "--stats",
+        action="store_true", 
+        help="Show extraction statistics"
+    )
+    
+    args = parser.parse_args()
+    
+    # Check input file exists
+    trm_path = Path(args.trm_path)
+    if not trm_path.exists():
+        print(f"Error: TRM file not found: {trm_path}")
+        sys.exit(1)
+    
+    try:
+        # Create parser based on SoC type
+        if args.soc_type == "zynq7000":
+            trm_parser = Zynq7000Parser(str(trm_path))
+        else:
+            print(f"Error: Unsupported SoC type: {args.soc_type}")
+            sys.exit(1)
+        
+        # Parse TRM
+        print(f"Parsing {args.soc_type} TRM: {trm_path}")
+        soc = trm_parser.parse()
+        
+        # Show statistics if requested
+        if args.stats or args.validate:
+            stats = trm_parser.validate_extraction()
+            print(f"\\nExtraction Statistics:")
+            print(f"  Register files: {stats['total_regfiles']}")
+            print(f"  Peripheral instances: {stats['total_instances']} / {stats['target_instances']} ({stats['instances_coverage']:.1f}%)")
+            print(f"  Total registers: {stats['total_registers']} / {stats['target_registers']} ({stats['registers_coverage']:.1f}%)")
+        
+        # Generate SystemRDL
+        print(f"\\nGenerating SystemRDL: {args.output}")
+        generator = SystemRDLGenerator(soc)
+        generator.generate(args.output)
+        
+        print(f"✓ SystemRDL generated successfully: {args.output}")
+        
+        # Validate with PeakRDL if requested
+        if args.validate:
+            print("\\nValidating SystemRDL with PeakRDL...")
+            try:
+                import subprocess
+                result = subprocess.run(
+                    ["peakrdl", "dump", args.output],
+                    capture_output=True,
+                    text=True,
+                    check=True
+                )
+                print("✓ SystemRDL validation passed")
+            except subprocess.CalledProcessError as e:
+                print(f"✗ SystemRDL validation failed:")
+                print(f"  {e.stderr}")
+                sys.exit(1)
+            except FileNotFoundError:
+                print("  Warning: peakrdl not found, skipping validation")
+        
+    except Exception as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def cli():
+    """Entry point for setuptools console script."""
+    main()
+
+
+if __name__ == "__main__":
+    main()
