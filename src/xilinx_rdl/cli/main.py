@@ -2,17 +2,25 @@
 
 import argparse
 import sys
+import logging
 from pathlib import Path
 
 from ..parsers.zynq7000 import Zynq7000Parser
 from ..core.systemrdl import SystemRDLGenerator
 
+logger = logging.getLogger()
 
 def main():
     """Main CLI function."""
     parser = argparse.ArgumentParser(
         description="Parse Xilinx TRM and generate SystemRDL",
         prog="xilinx-rdl"
+    )
+
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Use debug verbosity"
     )
     
     parser.add_argument(
@@ -51,6 +59,11 @@ def main():
     )
     
     args = parser.parse_args()
+
+    level = logging.INFO
+    if args.verbose:
+        level = logging.DEBUG
+    logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
     
     # Check input file exists
     trm_path = Path(args.trm_path)
@@ -85,11 +98,9 @@ def main():
             print(f"  Total registers: {stats['total_registers']} / {stats['target_registers']} ({stats['registers_coverage']:.1f}%)")
         
         # Generate SystemRDL
-        print(f"\\nGenerating SystemRDL: {args.output}")
+        print(f"\nGenerating SystemRDL: {args.output}")
         generator = SystemRDLGenerator(soc)
         generator.generate(args.output)
-        
-        print(f"✓ SystemRDL generated successfully: {args.output}")
         
         # Validate with PeakRDL if requested
         if args.validate:

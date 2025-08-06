@@ -3,10 +3,12 @@
 import re
 from typing import List, Dict, Any, Optional, Tuple
 import pymupdf as fitz
+import logging
 
 from .base import BaseTRMParser, TRMParserError
 from ..core.models import SoC, RegisterFile, Register, BitField, PeripheralInstance
 
+logger = logging.getLogger()
 
 class Zynq7000Parser(BaseTRMParser):
     """Parser for Zynq-7000 Technical Reference Manual (PDF format)."""
@@ -438,22 +440,32 @@ class Zynq7000Parser(BaseTRMParser):
         register_summary = {}
         register_description = ""
         bit_fields = []
-        seen_lsb = False
-        
+        register_summary_fields = ['name', 'relative_address', 'description']  
+        register_summary_complete = False # Found all fields
+        register_summary_split = False # Split over two pages
+
         for page_num in search_pages:
             if page_num >= len(self.doc):
                 continue
 
-            # print(f"page={page_num}")
+            logger.debug(f"Register: name={reg_name} page={page_num}")
                 
             page = self.doc[page_num]
             text = page.get_text(sort=True)
             tables = list(page.find_tables())
             
             # Extract register summary info
-            if not register_summary:
-                register_summary = self._extract_register_summary_from_text(text, reg_name)
+            if not register_summary_complete:
+                continuation = register_summary_split and bool(register_summary)
+                page_summary = self._extract_register_summary_from_text(text, reg_name, continuation)
+                register_summary.update(page_summary)
+                register_summary_split = True
+                logging.debug(f"Register Summary: {register_summary}")
             
+            # Check if we have found all fields
+            register_summary_complete = all([a in register_summary.keys() for a in register_summary_fields])
+            logger.debug(f"Register summary: complete={register_summary_complete}")
+
             # Extract register description using area-based extraction
             if not register_description and page_num < len(self.doc):
                 register_description = self._extract_register_description_from_area(page, reg_name)
@@ -490,7 +502,7 @@ class Zynq7000Parser(BaseTRMParser):
             # Use register name from heading as fallback
             display_name = register_summary.get('software_name', reg_name)
             offset = register_summary.get('relative_address', 0)
-            description = register_summary.get('description', register_description)
+            description = register_description or register_summary.get('description', '')
             
             register = Register(
                 name=display_name,
@@ -510,7 +522,7 @@ class Zynq7000Parser(BaseTRMParser):
             print(f"        Failed to find content for register: {reg_name}")
             return None
     
-    def _extract_register_summary_from_text(self, text: str, reg_name: str) -> Dict[str, Any]:
+    def _extract_register_summary_from_text(self, text: str, reg_name: str, continuation: bool) -> Dict[str, Any]:
         """Extract register summary information from text block."""
         summary = {}
         lines = text.split('\n')
@@ -519,17 +531,20 @@ class Zynq7000Parser(BaseTRMParser):
             "Name"            : re.compile(r"^Name\s+(.+)"),
             "Software Name"   : re.compile(r"^Software\sName\s+(.+)"),
             "Relative Address": re.compile(r"^Relative\sAddress\s+(.+)"),
+            "Description"     : re.compile(r"^Description\s+(.+)"),
             # "Absolute Address": re.compile(r"^\s+(.+)"),
             # "Width"           : re.compile(r"^\s+(.+)"),
             # "Access Type"     : re.compile(r"^\s+(.+)"),
             # "Reset Value"     : re.compile(r"^\s+(.+)"),
-            # "Description"     : re.compile(r"^Description\s+(.+)"),
         }
         
         # Look for the register summary block after the register name
-        in_summary = False
+        in_summary = continuation
         for i, line in enumerate(lines):
             line = line.strip()
+
+            if reg_name == "CTCR":
+                logger.debug(f"CRCR: in_summary={in_summary} continuation={continuation} : {line}")
 
             if line.startswith('Register ') and reg_name in line and ' Details' in line:
                 in_summary = False
@@ -540,7 +555,6 @@ class Zynq7000Parser(BaseTRMParser):
                 continue
 
             if in_summary:
-
                 for linestart,regex in summary_regex.items():
                     if line.startswith(linestart):
                         match = regex.match(line)
