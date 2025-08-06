@@ -3,6 +3,9 @@
 import argparse
 import sys
 import logging
+import time
+import cProfile
+import pstats
 from pathlib import Path
 
 from ..parsers.zynq7000 import Zynq7000Parser
@@ -21,6 +24,12 @@ def main():
         "-v", "--verbose",
         action="store_true",
         help="Use debug verbosity"
+    )
+    
+    parser.add_argument(
+        "-q", "--quiet",
+        action="store_true",
+        help="Suppress informational output (only show errors)"
     )
     
     parser.add_argument(
@@ -58,11 +67,35 @@ def main():
         help="Comma-separated list of peripherals to extract (e.g., ITM,UART,GPIO). If not specified, all peripherals are extracted."
     )
     
+    parser.add_argument(
+        "--modular",
+        action="store_true",
+        help="Generate modular RDL file (regfile only, no addrmap) for use with includes"
+    )
+    
+    parser.add_argument(
+        "--profile",
+        action="store_true",
+        help="Enable performance profiling and save results to profile.prof"
+    )
+    
+    parser.add_argument(
+        "--profile-top",
+        type=int,
+        default=20,
+        help="Number of top functions to show in profile output (default: 20)"
+    )
+    
     args = parser.parse_args()
 
-    level = logging.INFO
-    if args.verbose:
-        level = logging.DEBUG
+    # Configure logging based on verbosity flags
+    if args.quiet:
+        level = logging.ERROR  # Only show errors
+    elif args.verbose:
+        level = logging.DEBUG  # Show everything
+    else:
+        level = logging.INFO   # Normal output
+    
     logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
     
     # Check input file exists
@@ -83,11 +116,47 @@ def main():
         peripheral_filter = None
         if args.peripherals:
             peripheral_filter = [p.strip().upper() for p in args.peripherals.split(',')]
-            print(f"Filtering to peripherals: {', '.join(peripheral_filter)}")
+            if not args.quiet:
+                print(f"Filtering to peripherals: {', '.join(peripheral_filter)}")
         
-        # Parse TRM
-        print(f"Parsing {args.soc_type} TRM: {trm_path}")
-        soc = trm_parser.parse(peripheral_filter=peripheral_filter)
+        # Parse TRM with optional profiling
+        if not args.quiet:
+            print(f"Parsing {args.soc_type} TRM: {trm_path}")
+        
+        if args.profile:
+            # Enable profiling
+            profiler = cProfile.Profile()
+            start_time = time.time()
+            
+            profiler.enable()
+            soc = trm_parser.parse(peripheral_filter=peripheral_filter)
+            profiler.disable()
+            
+            end_time = time.time()
+            total_time = end_time - start_time
+            
+            # Save profiling results
+            profile_file = "profile.prof"
+            profiler.dump_stats(profile_file)
+            
+            # Show profiling summary
+            print(f"\n=== Performance Profile ===")
+            print(f"Total parsing time: {total_time:.2f} seconds")
+            
+            stats = pstats.Stats(profile_file)
+            stats.sort_stats('cumulative')
+            print(f"\nTop {args.profile_top} functions by cumulative time:")
+            stats.print_stats(args.profile_top)
+            
+            print(f"\nProfile data saved to: {profile_file}")
+            print(f"Use 'python -m pstats {profile_file}' for interactive analysis")
+        else:
+            # Normal parsing without profiling
+            start_time = time.time()
+            soc = trm_parser.parse(peripheral_filter=peripheral_filter)
+            end_time = time.time()
+            if not args.quiet:
+                print(f"Parsing completed in {end_time - start_time:.2f} seconds")
         
         # Show statistics if requested
         if args.stats or args.validate:
@@ -98,9 +167,10 @@ def main():
             print(f"  Total registers: {stats['total_registers']} / {stats['target_registers']} ({stats['registers_coverage']:.1f}%)")
         
         # Generate SystemRDL
-        print(f"\nGenerating SystemRDL: {args.output}")
+        if not args.quiet:
+            print(f"\nGenerating SystemRDL: {args.output}")
         generator = SystemRDLGenerator(soc)
-        generator.generate(args.output)
+        generator.generate(args.output, modular=args.modular)
         
         # Validate with PeakRDL if requested
         if args.validate:

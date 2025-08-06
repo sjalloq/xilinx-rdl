@@ -10,12 +10,24 @@ class SystemRDLGenerator:
     def __init__(self, soc: SoC):
         self.soc = soc
     
-    def generate(self, output_path: str) -> None:
-        """Generate complete SystemRDL file."""
+    def generate(self, output_path: str, modular: bool = False) -> None:
+        """Generate complete SystemRDL file.
+        
+        Args:
+            output_path: Output file path
+            modular: If True, only generate regfile definitions without addrmap
+        """
         with open(output_path, 'w') as f:
             self._write_header(f)
-            self._write_regfiles(f) 
-            self._write_addrmap(f)
+            self._write_regfiles(f)
+            
+            if modular:
+                # In modular mode, write instances as comments for reference
+                f.write("\n// Instance information for top-level integration:\n")
+                for instance in self.soc.instances:
+                    f.write(f"// {instance.regfile_name} {instance.instance_name} @ 0x{instance.base_address:08X};\n")
+            else:
+                self._write_addrmap(f)
     
     def _write_header(self, f: TextIO) -> None:
         """Write SystemRDL file header."""
