@@ -427,8 +427,14 @@ class Zynq7000Parser(BaseTRMParser):
         """Stage 2: Process an individual register to extract complete definition."""
         reg_name = reg_heading['name']
         start_page = reg_heading['page_num']
+        line_num = reg_heading['line_num']
+        heading_text = reg_heading['heading_text']
         
-        print(f"      Processing register: {reg_name}")
+        print(f"      Processing register: {reg_name} start_page={start_page} line_num={line_num} heading={heading_text}")
+
+        # Search forwards until we find the next register header
+        bounds = self._find_register_y_bounds(reg_name, start_page)
+        logger.debug(f"        bounds={bounds}")
         
         # Search pages starting from register location until we find the next register
         register_summary = {}
@@ -438,23 +444,42 @@ class Zynq7000Parser(BaseTRMParser):
         register_summary_complete = False # Found all fields
         register_summary_split = False # Split over two pages
         
-        # Dynamic page search - start from current page and continue until next register or max pages
+        # Use the previously calculated bounds to limit the search
+        ((start_page, start_y), (end_page, end_y)) = bounds
+
         current_page = start_page
-        max_pages_to_search = 10  # Safety limit
-        pages_searched = 0
 
-        while current_page < len(self.doc) and current_page in page_numbers and pages_searched < max_pages_to_search:
+        while current_page <= end_page:
             page_num = current_page
-            pages_searched += 1
-            if page_num >= len(self.doc):
-                continue
-
             logger.debug(f"Register: name={reg_name} page={page_num}")
                 
             page = self.doc[page_num]
             text = page.get_text(sort=True)
             tables = list(page.find_tables())
-            
+
+            # Loop over all tables within our bounding box and process bit fields
+            for table in tables:
+                (_, y0, _, y1) = table.bbox
+                # Single Page: parse tables between start_y:end_y
+                if start_page == end_page:
+                    if y0 > start_y and y1 < end_y:
+                        page_bit_fields = self._parse_bit_field_table(table.extract())
+                        bit_fields.extend(page_bit_fields)
+                # First page: parse tables after start_y
+                elif current_page == start_page:
+                    if y0 > start_y:
+                        page_bit_fields = self._parse_bit_field_table(table.extract())
+                        bit_fields.extend(page_bit_fields)
+                # Last page: parse tables before end_y
+                elif current_page == end_page:
+                    if y1 < end_y:
+                        page_bit_fields = self._parse_bit_field_table(table.extract())
+                        bit_fields.extend(page_bit_fields)
+                # Middle pages: parse everything
+                else:
+                    page_bit_fields = self._parse_bit_field_table(table.extract())
+                    bit_fields.extend(page_bit_fields)
+
             # Extract register summary info
             if not register_summary_complete:
                 continuation = register_summary_split and bool(register_summary)
@@ -471,31 +496,31 @@ class Zynq7000Parser(BaseTRMParser):
             if not register_description and page_num < len(self.doc):
                 register_description = self._extract_register_description_from_area(page, reg_name)
             
-            # Find bit field table for this specific register  
-            # For the start page, use position-based matching
-            if page_num == start_page:
-                # print("Start page")
-                # bit_field_table = self._find_bit_field_table_for_specific_register(page, reg_name)
-                bit_field_table = self._find_bit_field_table_after_summary(page, reg_name)
-                # if bit_field_table:
-                    # print(bit_field_table.extract())
-            else:
-                # For continuation pages, just find any bit field table
-                # print("Continuation")
-                bit_field_table = self._find_any_bit_field_table(page)
-                # print(bit_field_table.extract())
+            # # Find bit field table for this specific register  
+            # # For the start page, use position-based matching
+            # if page_num == start_page:
+            #     # print("Start page")
+            #     # bit_field_table = self._find_bit_field_table_for_specific_register(page, reg_name)
+            #     bit_field_table = self._find_bit_field_table_after_summary(page, reg_name)
+            #     # if bit_field_table:
+            #         # print(bit_field_table.extract())
+            # else:
+            #     # For continuation pages, just find any bit field table
+            #     # print("Continuation")
+            #     bit_field_table = self._find_any_bit_field_table(page)
+            #     # print(bit_field_table.extract())
                 
-            if bit_field_table:
-                page_bit_fields = self._parse_bit_field_table(bit_field_table.extract())
-                # print(page_bit_fields)
-                # for bit_field in page_bit_fields:
-                    # print(f"lsb={bit_field.lsb}")
-                bit_fields.extend(page_bit_fields)
+            # if bit_field_table:
+            #     page_bit_fields = self._parse_bit_field_table(bit_field_table.extract())
+            #     # print(page_bit_fields)
+            #     # for bit_field in page_bit_fields:
+            #         # print(f"lsb={bit_field.lsb}")
+            #     bit_fields.extend(page_bit_fields)
 
-                # Check if this page contains the start of the next register
-                # If so, we've found all bit fields for the current register
-                if self._page_contains_next_register(text, reg_name, peripheral_type.upper()):
-                    break
+            #     # Check if this page contains the start of the next register
+            #     # If so, we've found all bit fields for the current register
+            #     if self._page_contains_next_register(text, reg_name, peripheral_type.upper()):
+            #         break
             
             # Move to next page
             current_page += 1
@@ -528,6 +553,35 @@ class Zynq7000Parser(BaseTRMParser):
             print(f"        Failed to find content for register: {reg_name}")
             return None
     
+    def _find_register_y_bounds(self, reg_name: str, start_page: int):
+        """Forward searches to find the start and end Y bounds of the register definition."""
+        current_page = start_page
+        start_coord = None
+        state = "start"
+        while True:
+            logger.debug(f"        Looking for register {reg_name} on page {current_page}")
+            page = self.doc[current_page]
+            blocks = page.get_text("blocks", sort=True)
+
+            # Find the register definition
+            for block in blocks:
+                (_, y0, _, y1, text, _, _) = block
+                for line in text.split('\n'):
+                    if match := re.search(r"Register\s+\(.+?\)\s+([A-Za-z0-9_]+)", line):
+                        register_name = match.group(1)
+
+                        if state == "start":
+                            if register_name == reg_name:
+                                logger.debug(f"        Found definition (start): {register_name}")
+                                start_coord = (current_page, y0)
+                                state = "end"
+                        elif state == "end":
+                            logger.debug(f"        Found definition (end): {register_name}")
+                            return (start_coord, (current_page, y1))
+
+            # Increment the page
+            current_page += 1
+
     def _extract_register_summary_from_text(self, text: str, reg_name: str, continuation: bool) -> Dict[str, Any]:
         """Extract register summary information from text block."""
         summary = {}
@@ -1172,6 +1226,12 @@ class Zynq7000Parser(BaseTRMParser):
         
         bit_fields = []
         instance_name_counts = {}  # Track duplicate instance names
+
+        # Double check this is actually a field table
+        table_header = table_data[0]
+        if table_header[0] != 'Field Name':
+            logger.warning(f"Not a field table, ignoring: {table_header}")
+            return []
         
         for row in table_data[1:]:  # Skip header
             try:
