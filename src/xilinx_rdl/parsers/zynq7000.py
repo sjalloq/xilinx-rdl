@@ -48,7 +48,7 @@ class Zynq7000Parser(BaseTRMParser):
     def _get_page_tables(self, page_num: int):
         """Get tables for a page (cached)."""
         if page_num not in self._page_tables_cache:
-            page = self.doc[page_num]
+            page = self.doc[page_num-1]
             self._page_tables_cache[page_num] = list(page.find_tables())
         return self._page_tables_cache[page_num]
     
@@ -56,7 +56,7 @@ class Zynq7000Parser(BaseTRMParser):
         """Get text for a page (cached)."""
         cache_key = (page_num, sort)
         if cache_key not in self._page_text_cache:
-            page = self.doc[page_num]
+            page = self.doc[page_num-1]
             self._page_text_cache[cache_key] = page.get_text(sort=sort)
         return self._page_text_cache[cache_key]
     
@@ -64,7 +64,7 @@ class Zynq7000Parser(BaseTRMParser):
         """Get text blocks for a page (cached)."""
         cache_key = (page_num, sort)
         if cache_key not in self._page_blocks_cache:
-            page = self.doc[page_num]
+            page = self.doc[page_num-1]
             self._page_blocks_cache[cache_key] = page.get_text("blocks", sort=sort)
         return self._page_blocks_cache[cache_key]
     
@@ -99,9 +99,9 @@ class Zynq7000Parser(BaseTRMParser):
         if peripheral_filter:
             filtered_groups = {}
             for peripheral_type, instances in regfile_groups.items():
-                # Check if any filter matches this peripheral type (partial match allowed)
+                # Check if any filter matches this peripheral type (exact match only)
                 for filter_name in peripheral_filter:
-                    if filter_name in peripheral_type.upper() or peripheral_type.upper() in filter_name:
+                    if filter_name == peripheral_type.upper():
                         filtered_groups[peripheral_type] = instances
                         break
             regfile_groups = filtered_groups
@@ -235,7 +235,7 @@ class Zynq7000Parser(BaseTRMParser):
         clean_module_type = module_type.strip()
         
         # Generate clean instance name (handle double spaces/underscores)
-        clean_instance = clean_module_name.upper().replace(' ', '_')
+        clean_instance = clean_module_name.upper().replace(' ', '')
         # Remove double underscores
         while '__' in clean_instance:
             clean_instance = clean_instance.replace('__', '_')
@@ -252,7 +252,8 @@ class Zynq7000Parser(BaseTRMParser):
                 'funnel': 'DEBUG_FUNNEL',
                 'cortexa9_pmu': 'CORTEXA9_PMU',
                 'ptm': 'PTM',
-                'dap': 'DAP'
+                'dap': 'DAP',
+                'nic301_addr_r egion_ctrl_reg isters': 'NIC301_ADDR_REGION_CTRL_REGISTERS'
             }
             
             peripheral_type = type_mapping.get(clean_module_type.lower())

@@ -23,9 +23,29 @@ class SystemRDLGenerator:
             
             if modular:
                 # In modular mode, write instances as comments for reference
+                # Try to match the filename to a regfile name in the SoC
+                import os
+                filename = os.path.basename(output_path)
+                base_filename = filename.split('.')[0]  # Remove .rdl extension
+                
+                # Find the regfile that matches the filename (exact match or contains the name)
+                matched_regfile = None
+                for regfile_name in self.soc.regfiles.keys():
+                    if regfile_name == base_filename or regfile_name in base_filename or base_filename in regfile_name:
+                        matched_regfile = regfile_name
+                        break
+                
                 f.write("\n// Instance information for top-level integration:\n")
-                for instance in self.soc.instances:
-                    f.write(f"// {instance.regfile_name} {instance.instance_name} @ 0x{instance.base_address:08X};\n")
+                if matched_regfile:
+                    relevant_instances = [inst for inst in self.soc.instances 
+                                        if inst.regfile_name == matched_regfile]
+                    if relevant_instances:
+                        for instance in relevant_instances:
+                            f.write(f"// {instance.regfile_name} {instance.instance_name} @ 0x{instance.base_address:08X};\n")
+                    else:
+                        f.write(f"// No instances found for regfile: {matched_regfile}\n")
+                else:
+                    f.write(f"// Could not match filename '{base_filename}' to any regfile\n")
             else:
                 self._write_addrmap(f)
     
@@ -138,7 +158,11 @@ class SystemRDLGenerator:
         clean_desc = description.replace('\n', ' ').replace('\r', ' ')
         clean_desc = ' '.join(clean_desc.split())
         
-        # Escape quotes
-        clean_desc = clean_desc.replace('"', '\\"')
+        # Remove backslash line continuation artifacts
+        clean_desc = clean_desc.replace('\\ ', ' ')
+        clean_desc = clean_desc.replace('\\', ' ')
+        
+        # Replace double quotes with single quotes to avoid SystemRDL parsing issues
+        clean_desc = clean_desc.replace('"', "'")
         
         return clean_desc.strip()
