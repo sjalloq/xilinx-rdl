@@ -88,10 +88,9 @@ class Zynq7000Parser(BaseTRMParser):
         
         # for module in modules:
         #     for k,v in module.items():
-        #         if k in ['name', 'instance_name', 'peripheral_type']:
-        #             print(f"{k}:{v}") 
+        #         print(f"{k}:{v}") 
         #     print("")
-        # exit(1)
+
         # Step 2: Group modules by peripheral type to create regfiles
         regfile_groups = self._group_modules_by_type(modules)
         
@@ -229,42 +228,34 @@ class Zynq7000Parser(BaseTRMParser):
         return modules
     
     def _parse_module_names(self, module_name: str, module_type: str) -> Tuple[str, str]:
-        """Parse module name using regex to extract peripheral type and instance."""
-        # Clean up spacing issues first
+        """Parse module name and type to extract instance name and peripheral type.
+        
+        Args:
+            module_name: Raw module name from PDF (e.g., "debug_cpu_ct i0", "uart0")  
+            module_type: Raw module type from PDF (e.g., "cti", "uart")
+            
+        Returns:
+            Tuple of (instance_name, peripheral_type) where:
+            - instance_name: Clean instance name (e.g., "DEBUG_CPU_CTI0", "UART0")
+            - peripheral_type: Regfile name matching TOC heading (e.g., "CTI", "UART")
+        """
+        # Clean and normalize both inputs
         clean_module_name = ' '.join(module_name.split())  # normalize whitespace
-        clean_module_type = module_type.strip()
-        
-        # Generate clean instance name (handle double spaces/underscores)
+        clean_module_type = module_type.strip().upper().replace(' ', '')
         clean_instance = clean_module_name.upper().replace(' ', '')
-        # Remove double underscores
-        while '__' in clean_instance:
-            clean_instance = clean_instance.replace('__', '_')
         
-        # For peripheral type, prefer using module_type when available
+        # Peripheral type should be derived from module_type (matches TOC headings)
         if clean_module_type:
-            # Map known module types to peripheral types
-            type_mapping = {
-                'cti': 'CTI',
-                'itm': 'DEBUG_ITM', 
-                'etb': 'DEBUG_ETB',
-                'tpiu': 'DEBUG_TPIU',
-                'ftm': 'DEBUG_FTM',
-                'funnel': 'DEBUG_FUNNEL',
-                'cortexa9_pmu': 'CORTEXA9_PMU',
-                'ptm': 'PTM',
-                'dap': 'DAP',
-                'nic301_addr_r egion_ctrl_reg isters': 'NIC301_ADDR_REGION_CTRL_REGISTERS'
-            }
-            
-            peripheral_type = type_mapping.get(clean_module_type.lower())
-            if peripheral_type:
-                return clean_instance, peripheral_type
-            
-            # For non-debug peripherals, use module_type directly
-            peripheral_type = clean_module_type.upper().replace(' ', '_')
+            # Handle special cases where module_type needs normalization
+            if clean_module_type.startswith('NIC301_ADDR_R'):
+                # Handle corrupted PDF text for NIC301 
+                peripheral_type = 'NIC301_ADDR_REGION_CTRL_REGISTERS'
+            else:
+                # Standard case: use module_type directly (uppercase with underscores)
+                peripheral_type = clean_module_type.replace(' ', '_')
         else:
-            # Fallback: derive from module name
-            match = re.match(r'^([a-zA-Z_]+?)(\d*)$', clean_module_name.lower())
+            # Fallback: derive from module name (shouldn't happen with good PDF data)
+            match = re.match(r'^([a-zA-Z_]+?)(\d*)$', clean_instance.lower())
             if match:
                 peripheral_type = match.group(1).upper()
             else:
@@ -338,6 +329,7 @@ class Zynq7000Parser(BaseTRMParser):
                 continue
 
             if level == 3:
+                # Look for a title that matches `CAN Controller `
                 if match := re.search(r".+\s\(([A-za-z0-9_]+)\)$", title):
                     
                     # Uppercase the module type
