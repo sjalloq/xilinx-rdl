@@ -359,7 +359,7 @@ class Zynq7000Parser(BaseTRMParser):
         
         # Convert to sorted list
         found_pages = sorted(list(found_pages))
-        
+
         if found_pages:
             print(f"    Found potential {peripheral_type} content on pages: {found_pages}") 
         
@@ -379,7 +379,7 @@ class Zynq7000Parser(BaseTRMParser):
             
             # Stage 2: Process each register individually
             for reg_heading in register_headings:
-                register = self._process_individual_register(reg_heading, page_numbers)
+                register = self._process_individual_register(reg_heading, page_numbers, peripheral_type)
                 if register:
                     registers.append(register)
                 else:
@@ -423,28 +423,29 @@ class Zynq7000Parser(BaseTRMParser):
         
         return register_headings
     
-    def _process_individual_register(self, reg_heading: Dict[str, Any], page_numbers: List[int]) -> Optional[Register]:
+    def _process_individual_register(self, reg_heading: Dict[str, Any], page_numbers: List[int], peripheral_type: str) -> Optional[Register]:
         """Stage 2: Process an individual register to extract complete definition."""
         reg_name = reg_heading['name']
         start_page = reg_heading['page_num']
         
         print(f"      Processing register: {reg_name}")
         
-        # Search current page and next page for register content
-        search_pages = [start_page]
-        if start_page + 1 in page_numbers:
-            search_pages.append(start_page + 1)
-        if start_page + 2 in page_numbers:
-            search_pages.append(start_page + 2)
-        
+        # Search pages starting from register location until we find the next register
         register_summary = {}
         register_description = ""
         bit_fields = []
         register_summary_fields = ['name', 'relative_address', 'description']  
         register_summary_complete = False # Found all fields
         register_summary_split = False # Split over two pages
+        
+        # Dynamic page search - start from current page and continue until next register or max pages
+        current_page = start_page
+        max_pages_to_search = 10  # Safety limit
+        pages_searched = 0
 
-        for page_num in search_pages:
+        while current_page < len(self.doc) and current_page in page_numbers and pages_searched < max_pages_to_search:
+            page_num = current_page
+            pages_searched += 1
             if page_num >= len(self.doc):
                 continue
 
@@ -491,8 +492,13 @@ class Zynq7000Parser(BaseTRMParser):
                     # print(f"lsb={bit_field.lsb}")
                 bit_fields.extend(page_bit_fields)
 
-                if any(bf.lsb == 0 for bf in page_bit_fields):
+                # Check if this page contains the start of the next register
+                # If so, we've found all bit fields for the current register
+                if self._page_contains_next_register(text, reg_name, peripheral_type.upper()):
                     break
+            
+            # Move to next page
+            current_page += 1
 
         # for bit_field in bit_fields:
             # print(f"bit_field={bit_field}")
@@ -603,7 +609,7 @@ class Zynq7000Parser(BaseTRMParser):
         
         for line in lines:
             line = line.strip()
-            
+
             # Skip empty lines and page headers/footers
             if not line or line.isdigit() or 'UG585' in line or 'Technical Reference Manual' in line:
                 continue
@@ -797,6 +803,24 @@ class Zynq7000Parser(BaseTRMParser):
         if reg_name:
             pattern = f'Register {re.escape(reg_name)} Details'
             return re.search(pattern, line, re.IGNORECASE) is not None
+        return False
+    
+    def _page_contains_next_register(self, page_text: str, current_reg_name: str, peripheral_type: str) -> bool:
+        """Check if page contains the start of a different register."""
+        lines = page_text.split('\n')
+        
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+                
+            # Check if this is a register section heading
+            if self._is_register_section_heading(line, peripheral_type):
+                next_reg_name = self._extract_register_name_from_heading(line)
+                # Make sure it's a different register (not the current one)
+                if next_reg_name and next_reg_name != current_reg_name:
+                    return True
+        
         return False
     
     def _is_heading(self, line: str) -> bool:
@@ -1242,6 +1266,9 @@ class Zynq7000Parser(BaseTRMParser):
                     description = clean_row[4].strip()
                 elif len(clean_row) > 3:
                     description = clean_row[3].strip()
+
+                # Special case handling for trailing slash on 1 field.
+                description = description.rstrip('\\')
                 
                 # Parse reset value
                 reset_value = '0'  # default
