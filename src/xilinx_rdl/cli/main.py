@@ -45,6 +45,11 @@ def main():
         help="Show extraction statistics"
     )
     
+    parser.add_argument(
+        "--peripherals",
+        help="Comma-separated list of peripherals to extract (e.g., ITM,UART,GPIO). If not specified, all peripherals are extracted."
+    )
+    
     args = parser.parse_args()
     
     # Check input file exists
@@ -61,13 +66,19 @@ def main():
             print(f"Error: Unsupported SoC type: {args.soc_type}")
             sys.exit(1)
         
+        # Parse peripheral filter if provided
+        peripheral_filter = None
+        if args.peripherals:
+            peripheral_filter = [p.strip().upper() for p in args.peripherals.split(',')]
+            print(f"Filtering to peripherals: {', '.join(peripheral_filter)}")
+        
         # Parse TRM
         print(f"Parsing {args.soc_type} TRM: {trm_path}")
-        soc = trm_parser.parse()
+        soc = trm_parser.parse(peripheral_filter=peripheral_filter)
         
         # Show statistics if requested
         if args.stats or args.validate:
-            stats = trm_parser.validate_extraction()
+            stats = trm_parser.validate_extraction(peripheral_filter=peripheral_filter)
             print(f"\\nExtraction Statistics:")
             print(f"  Register files: {stats['total_regfiles']}")
             print(f"  Peripheral instances: {stats['total_instances']} / {stats['target_instances']} ({stats['instances_coverage']:.1f}%)")
