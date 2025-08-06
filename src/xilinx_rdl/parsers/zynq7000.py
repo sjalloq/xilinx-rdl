@@ -90,7 +90,7 @@ class Zynq7000Parser(BaseTRMParser):
             
             # Extract registers (use first instance to get register structure)
             # Pass the pre-built page index for efficiency
-            registers = self._extract_peripheral_registers(peripheral_type, instances[0], page_index)
+            registers = self._extract_generic_registers(peripheral_type, instances[0], page_index)
             
             if registers:
                 for register in registers:
@@ -327,10 +327,6 @@ class Zynq7000Parser(BaseTRMParser):
         return page_index
     
     
-    def _extract_peripheral_registers(self, peripheral_type: str, instance_info: Dict[str, Any], page_index: Dict[str, List[int]]) -> List[Register]:
-        """Extract registers for a specific peripheral type using generic extraction."""
-        return self._extract_generic_registers(peripheral_type, instance_info, page_index)
-    
     def _extract_generic_registers(self, peripheral_type: str, instance_info: Dict[str, Any], page_index: Dict[str, List[int]]) -> List[Register]:
         """Generic register extractor that works across all pages for a peripheral type."""
         logger.debug(f"  Using generic extractor for {peripheral_type}...")
@@ -455,8 +451,25 @@ class Zynq7000Parser(BaseTRMParser):
                 
             page = self.doc[page_num]
             text = page.get_text(sort=True)
+            blocks = page.get_text("blocks", sort=True)
             tables = list(page.find_tables())
 
+            # Extract register summary info
+            if not register_summary_complete:
+                continuation = register_summary_split and bool(register_summary)
+                page_summary = self._extract_register_summary_from_text(text, reg_name, continuation)
+                register_summary.update(page_summary)
+                register_summary_split = True
+                logging.debug(f"Register Summary: {register_summary}")
+            
+            # Check if we have found all fields
+            register_summary_complete = all([a in register_summary.keys() for a in register_summary_fields])
+            logger.debug(f"Register summary: complete={register_summary_complete}")
+
+            # Extract register description using area-based extraction
+            if not register_description and page_num < len(self.doc):
+                register_description = self._extract_register_description_from_area(page, reg_name)
+            
             # Loop over all tables within our bounding box and process bit fields
             for table in tables:
                 (_, y0, _, y1) = table.bbox
@@ -479,23 +492,7 @@ class Zynq7000Parser(BaseTRMParser):
                 else:
                     page_bit_fields = self._parse_bit_field_table(table.extract())
                     bit_fields.extend(page_bit_fields)
-
-            # Extract register summary info
-            if not register_summary_complete:
-                continuation = register_summary_split and bool(register_summary)
-                page_summary = self._extract_register_summary_from_text(text, reg_name, continuation)
-                register_summary.update(page_summary)
-                register_summary_split = True
-                logging.debug(f"Register Summary: {register_summary}")
-            
-            # Check if we have found all fields
-            register_summary_complete = all([a in register_summary.keys() for a in register_summary_fields])
-            logger.debug(f"Register summary: complete={register_summary_complete}")
-
-            # Extract register description using area-based extraction
-            if not register_description and page_num < len(self.doc):
-                register_description = self._extract_register_description_from_area(page, reg_name)
-            
+                    
             # Move to next page
             current_page += 1
 
@@ -529,6 +526,7 @@ class Zynq7000Parser(BaseTRMParser):
         current_page = start_page
         start_coord = None
         state = "start"
+        multi_line = False
         while True:
             logger.debug(f"        Looking for register {reg_name} on page {current_page}")
             page = self.doc[current_page]
@@ -538,9 +536,11 @@ class Zynq7000Parser(BaseTRMParser):
             for block in blocks:
                 (_, y0, _, y1, text, _, _) = block
                 for line in text.split('\n'):
-                    # Look for `Register (<block>)` or `Register (<block>) <register_name>`
-                    if match := re.search(r"Register\s+\(.+?\)\s+([A-Za-z0-9_]+)?", line):
+
+                    # Look for `Register (<block>) <register_name>`
+                    if match := re.search(r"Register\s+\(.+?\)\s+([A-Za-z0-9_]+)", line) or multi_line:
                         register_name = match.group(1)
+                        multi_line = False
 
                         if state == "start":
                             if register_name == reg_name:
@@ -550,6 +550,11 @@ class Zynq7000Parser(BaseTRMParser):
                         elif state == "end":
                             logger.debug(f"        Found definition (end): {register_name}")
                             return (start_coord, (current_page, y1))
+                        
+                    # Look for `Register (<block>)\n<register_name>`
+                    elif match := re.search(r"Register\s+\(.+?\)\s*$", line):
+                        multi_line = True
+                        
 
             # Increment the page
             current_page += 1
@@ -558,6 +563,9 @@ class Zynq7000Parser(BaseTRMParser):
         """Extract register summary information from text block."""
         summary = {}
         lines = text.split('\n')
+
+        register_heading = re.compile(r"Register\s+\([A-Za-z0-9_]+\)\s*([A-Za-z0-9_]+)?")
+        register_details = re.compile(r"Register\s+([A-Za-z0-9_]+)\s+Details")
 
         summary_regex = {
             "Name"            : re.compile(r"^Name\s+(.+)"),
@@ -575,32 +583,37 @@ class Zynq7000Parser(BaseTRMParser):
         for i, line in enumerate(lines):
             line = line.strip()
 
-            if reg_name == "CTCR":
-                logger.debug(f"CRCR: in_summary={in_summary} continuation={continuation} : {line}")
-
-            if line.startswith('Register ') and reg_name in line and ' Details' in line:
-                in_summary = False
-                break
-            
-            if line.startswith('Register ') and reg_name in line:
-                in_summary = True
-                continue
-
             if in_summary:
-                for linestart,regex in summary_regex.items():
-                    if line.startswith(linestart):
-                        match = regex.match(line)
-                        if not match:
-                            logger.error(f"Regex failed on line {line}")
-                            exit(1)
-                        
-                        key = linestart.replace(' ', '_').lower()
-                        value = match.group(1)
+                if match := register_details.search(line):
+                    in_summary = False
+                    logger.debug(f"     Summary: end search at register details for {match.group(1)}")
+                    break
+                elif match := register_heading.search(line):
+                    in_summary = False
+                    logger.debug(f"     Summary: end search at register details for {match.group(1)}")
+                    break
+                else:
+                    for linestart,regex in summary_regex.items():
+                        if line.startswith(linestart):
+                            match = regex.match(line)
+                            if not match:
+                                logger.error(f"Regex failed on line {line}")
+                                exit(1)
+                            
+                            key = linestart.replace(' ', '_').lower()
+                            value = match.group(1)
 
-                        if key in ['relative_address']:
-                            value = int(value, 16)
+                            if key in ['relative_address']:
+                                value = int(value, 16)
 
-                        summary[key] = value
+                            summary[key] = value
+            else:
+                if match := register_heading.search(line):
+                    if match.group(1) == reg_name:
+                        in_summary = True
+                        continue
+
+            logger.debug(f"    Summary: reg_name={reg_name} in_summary={in_summary} ")
         
         return summary
     
@@ -655,30 +668,6 @@ class Zynq7000Parser(BaseTRMParser):
         
         return ' '.join(description_lines).strip()
     
-    def _find_bit_field_table_after_summary(self, page, reg_name: str) -> Optional[any]:
-      """Find bit field table that appears after the register summary."""
-      # Find register summary position
-      summary_y_position = None
-      blocks = page.get_text("blocks")
-
-      # Look for register name or summary patterns
-      for block in blocks:
-          block_text = block[4]
-          if reg_name in block_text and any(keyword in block_text for keyword in ['Name', 'Software Name', 'Relative Address']):
-              summary_y_position = block[3]  # y1 (bottom of block)
-              break
-
-      if summary_y_position is None:
-          return self._find_any_bit_field_table(page)  # Fallback
-
-      # Find tables that appear after the summary
-      tables = list(page.find_tables())
-      for table in tables:
-          if self._is_bit_field_table(table) and table.bbox[1] > summary_y_position:
-              return table
-
-      return None
-    
     def _is_bit_field_table(self, table) -> bool:
         table_data = table.extract()
         header_row = str(table_data[0]).lower()
@@ -690,120 +679,6 @@ class Zynq7000Parser(BaseTRMParser):
             len(table_data[0]) >= 4):
             return True
         return False
-    
-    def _find_bit_field_table_for_specific_register(self, page, reg_name: str) -> Optional[any]:
-        """Find bit field table that belongs to a specific register using position-based matching."""
-        # First find the register's position on the page
-        register_y_position = None
-        blocks = page.get_text("blocks")
-        
-        # Find either the register heading or details heading
-        for block in blocks:
-            block_text = block[4]
-            if (f"Register {reg_name} Details" in block_text or 
-                f"Register (UART) {reg_name}" in block_text):
-                register_y_position = block[1]  # y0 (top of block)
-                break
-        
-        if register_y_position is None:
-            logger.error(f"        Could not find register position for {reg_name}")
-            return None
-        
-        # Now find bit field tables that appear after this register
-        tables = list(page.find_tables())
-        best_table = None
-        best_distance = float('inf')
-        
-        for table in tables:
-            table_data = table.extract()
-            if not table_data or len(table_data) < 2:
-                continue
-                
-            header_row = str(table_data[0]).lower()
-            
-            # Check if this is a bit field table
-            if (any(term in header_row for term in ['field name']) and
-                any(term in header_row for term in ['bits']) and
-                any(term in header_row for term in ['type']) and
-                len(table_data[0]) >= 4):
-                
-                # Get table position (approximate from table bbox)
-                table_bbox = table.bbox
-                if table_bbox and len(table_bbox) >= 2:
-                    table_y = table_bbox[1]
-                    
-                    # Table must be below the register heading
-                    if table_y > register_y_position:
-                        distance = table_y - register_y_position
-                        
-                        # Check if this table could belong to our register
-                        if self._table_belongs_to_register(table_data, reg_name):
-                            if distance < best_distance:
-                                best_table = table
-                                best_distance = distance
-        
-        return best_table
-    
-    def _find_any_bit_field_table(self, page) -> Optional[any]:
-        """Find any bit field table on the page (used for continuation pages)."""
-        tables = list(page.find_tables())
-        
-        for table in tables:
-            table_data = table.extract()
-            if not table_data or len(table_data) < 2:
-                continue
-                
-            header_row = str(table_data[0]).lower()
-            
-            # Check if this is a bit field table
-            if (any(term in header_row for term in ['field name']) and
-                any(term in header_row for term in ['bits']) and
-                any(term in header_row for term in ['type']) and
-                len(table_data[0]) >= 4):
-                return table
-        
-        return None
-    
-    def _table_belongs_to_register(self, table_data, reg_name: str) -> bool:
-        """Check if a bit field table belongs to a specific register."""
-        # Method 1: Strong matching - look for register name patterns in bit field names
-        reg_base = reg_name.replace('_OFFSET', '').replace('XUARTPS_', '')
-        strong_matches = 0
-
-        return True
-        
-        for row in table_data[1:]:  # Skip header
-            if row and len(row) > 0:
-                field_name = str(row[0]).upper()
-                
-                # Strong evidence this table belongs to the register
-                if reg_base.upper() in field_name or reg_name.replace('_OFFSET', '').upper() in field_name:
-                    strong_matches += 1
-                
-                # Specific register patterns
-                if reg_name == 'XUARTPS_CR_OFFSET' and any(term in field_name for term in ['CR_', 'STOPBRK', 'STARTBRK', 'TORST']):
-                    strong_matches += 1
-                elif reg_name == 'XUARTPS_MR_OFFSET' and any(term in field_name for term in ['MR_', 'CHMODE', 'NBSTOP', 'PAR', 'CHRL']):
-                    strong_matches += 1
-                elif reg_name == 'XUARTPS_IER_OFFSET' and 'IXR_' in field_name and any(term in field_name for term in ['TOVR', 'TNFUL', 'TTRIG']):
-                    strong_matches += 1
-                elif reg_name == 'XUARTPS_IDR_OFFSET' and 'IXR_' in field_name and any(term in field_name for term in ['RXFULL', 'RXEMPTY', 'RXOVR']):
-                    strong_matches += 1
-                elif reg_name == 'XUARTPS_FIFO_OFFSET' and field_name == 'FIFO':
-                    strong_matches += 1
-                elif reg_name == 'XUARTPS_RXTOUT_OFFSET' and field_name in ['RTO', 'RESERVED']:
-                    strong_matches += 1
-                elif reg_name == 'XUARTPS_RXWM_OFFSET' and field_name in ['RTRIG']:
-                    strong_matches += 1
-                elif reg_name == 'Baud_rate_divider_reg0' and field_name in ['BDIV']:
-                    strong_matches += 1
-                elif reg_name == 'Flow_delay_reg0' and field_name in ['FDEL']:
-                    strong_matches += 1
-                elif reg_name == 'Tx_FIFO_trigger_level0' and field_name in ['TTRIG']:
-                    strong_matches += 1
-        
-        # Require at least one strong match to assign table to register
-        return strong_matches > 0
     
     def _is_register_section_heading(self, line: str, peripheral_type: str) -> bool:
         """Check if line is a register section heading like 'Register (UART) XUARTPS_CR_OFFSET'."""
@@ -817,31 +692,6 @@ class Zynq7000Parser(BaseTRMParser):
         if match:
             return match.group(1).strip()
         return ""
-    
-    def _is_register_details_heading(self, line: str, reg_name: str) -> bool:
-        """Check if line is 'Register REG_NAME Details'."""
-        if reg_name:
-            pattern = f'Register {re.escape(reg_name)} Details'
-            return re.search(pattern, line, re.IGNORECASE) is not None
-        return False
-    
-    def _page_contains_next_register(self, page_text: str, current_reg_name: str, peripheral_type: str) -> bool:
-        """Check if page contains the start of a different register."""
-        lines = page_text.split('\n')
-        
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-                
-            # Check if this is a register section heading
-            if self._is_register_section_heading(line, peripheral_type):
-                next_reg_name = self._extract_register_name_from_heading(line)
-                # Make sure it's a different register (not the current one)
-                if next_reg_name and next_reg_name != current_reg_name:
-                    return True
-        
-        return False
     
     def _is_heading(self, line: str) -> bool:
         """Check if line appears to be a heading."""
