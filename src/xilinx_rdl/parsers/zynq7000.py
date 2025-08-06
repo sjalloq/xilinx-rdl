@@ -46,7 +46,7 @@ class Zynq7000Parser(BaseTRMParser):
         Args:
             peripheral_filter: Optional list of peripheral types to extract (e.g., ['ITM', 'UART'])
         """
-        print("Parsing Zynq-7000 TRM...")
+        logger.info("Parsing Zynq-7000 TRM...")
         
         # Create SoC model
         soc = SoC(
@@ -56,7 +56,7 @@ class Zynq7000Parser(BaseTRMParser):
         
         # Step 1: Extract module summary to get all peripheral instances
         modules = self.extract_module_summary()
-        print(f"Found {len(modules)} peripheral instances in Module Summary")
+        logger.debug(f"Found {len(modules)} peripheral instances in Module Summary")
         
         # Step 2: Group modules by peripheral type to create regfiles
         regfile_groups = self._group_modules_by_type(modules)
@@ -71,16 +71,16 @@ class Zynq7000Parser(BaseTRMParser):
                         filtered_groups[peripheral_type] = instances
                         break
             regfile_groups = filtered_groups
-            print(f"Filtered to {len(regfile_groups)} peripheral types: {', '.join(regfile_groups.keys())}")
+            logger.debug(f"Filtered to {len(regfile_groups)} peripheral types: {', '.join(regfile_groups.keys())}")
         
         # Step 2.5: Build page index for all peripherals in one pass
-        print("\nBuilding page index for all peripherals...")
+        logger.debug("\nBuilding page index for all peripherals...")
         page_index = self._build_peripheral_page_index(modules)
-        print(f"Page index built: {sum(len(pages) for pages in page_index.values())} total page references")
+        logger.debug(f"Page index built: {sum(len(pages) for pages in page_index.values())} total page references")
         
         # Step 3: Extract register definitions for each peripheral type
         for peripheral_type, instances in regfile_groups.items():
-            print(f"\nExtracting registers for {peripheral_type}...")
+            logger.debug(f"\nExtracting registers for {peripheral_type}...")
             
             # Create regfile for this peripheral type
             regfile = RegisterFile(
@@ -98,7 +98,7 @@ class Zynq7000Parser(BaseTRMParser):
                 
                 # Add regfile to SoC
                 soc.add_regfile(regfile)
-                print(f"  Added regfile '{regfile.name}' with {len(registers)} registers")
+                logger.debug(f"  Added regfile '{regfile.name}' with {len(registers)} registers")
                 
                 # Add all instances for this peripheral type
                 for instance_info in instances:
@@ -108,10 +108,10 @@ class Zynq7000Parser(BaseTRMParser):
                         if addr_str.startswith('0x'):
                             base_address = int(addr_str, 16)
                         else:
-                            print(f"    Warning: Invalid address format '{addr_str}' for {instance_info['instance_name']}, skipping")
+                            logger.warning(f"    Warning: Invalid address format '{addr_str}' for {instance_info['instance_name']}, skipping")
                             continue
                     except ValueError:
-                        print(f"    Warning: Could not parse address '{addr_str}' for {instance_info['instance_name']}, skipping")
+                        logger.warning(f"    Warning: Could not parse address '{addr_str}' for {instance_info['instance_name']}, skipping")
                         continue
                     
                     instance = PeripheralInstance(
@@ -122,14 +122,14 @@ class Zynq7000Parser(BaseTRMParser):
                     )
                     soc.add_instance(instance)
             else:
-                print(f"  No registers found for {peripheral_type}")
+                logger.error(f"  No registers found for {peripheral_type}")
                 exit(1)
         
         return soc
     
     def extract_module_summary(self) -> List[Dict[str, Any]]:
         """Extract the Module Summary table to get all peripheral instances."""
-        print(f"Extracting Module Summary from page {self.module_summary_page}...")
+        logger.debug(f"Extracting Module Summary from page {self.module_summary_page}...")
         
         modules = []
         
@@ -149,7 +149,7 @@ class Zynq7000Parser(BaseTRMParser):
                     ('Module Name' in str(table_data[0]) or 'Module' in str(table_data[0])) and 
                     ('Type' in str(table_data[0]) or 'Address' in str(table_data[0]))):
                     
-                    print(f"  Found Module Summary table on page {search_page} with {len(table_data)} rows")
+                    logger.debug(f"  Found Module Summary table on page {search_page} with {len(table_data)} rows")
                     
                     # Extract module rows (skip header and footer)
                     for row in table_data[1:]:
@@ -192,7 +192,7 @@ class Zynq7000Parser(BaseTRMParser):
                             if not any(m['name'] == module['name'] for m in modules):
                                 modules.append(module)
         
-        print(f"Total modules extracted: {len(modules)}")
+        logger.debug(f"Total modules extracted: {len(modules)}")
         return modules
     
     def _parse_module_names(self, module_name: str, module_type: str) -> Tuple[str, str]:
@@ -243,14 +243,14 @@ class Zynq7000Parser(BaseTRMParser):
                 module_types.add(clean_module_type)
                 peripheral_to_module_type[peripheral_type.upper()] = clean_module_type
         
-        print(f"  Looking for {len(module_types)} module types from Module Summary:")
+        logger.debug(f"  Looking for {len(module_types)} module types from Module Summary:")
         for peripheral, module_type in sorted(peripheral_to_module_type.items()):
-            print(f"    {peripheral} → {module_type}")
+            logger.debug(f"    {peripheral} → {module_type}")
         
         # Get PDF table of contents
         toc = self.doc.get_toc()
         if not toc:
-            print("  ERROR: No TOC found")
+            logger.error("No TOC found")
             exit(1)
         
         # Extract peripheral sections from TOC using module types
@@ -292,7 +292,7 @@ class Zynq7000Parser(BaseTRMParser):
                     prev_module_type = module_type
                     section_pages[module_type] = {"start": page, "end": None}
                 else:
-                    print(f"    ERROR: not match on {title}")
+                    logger.error(f"    ERROR: not match on {title}")
                     exit(1)
 
         # 
@@ -307,7 +307,7 @@ class Zynq7000Parser(BaseTRMParser):
 
                 start = section_pages[module_type]["start"]
                 end = section_pages[module_type]["end"]
-                print(f"    Module {module_type_clean}:  start={start} end={end}")
+                logger.debug(f"    Module {module_type_clean}:  start={start} end={end}")
                 for page in range(start,end+1):
                     peripheral_sections[peripheral_type].append(page)
 
@@ -316,13 +316,13 @@ class Zynq7000Parser(BaseTRMParser):
             if peripheral_type in peripheral_sections:
                 pages = sorted(set(peripheral_sections[peripheral_type]))
                 page_index[peripheral_type.lower()] = pages
-                print(f"    {peripheral_type}: {len(pages)} pages from TOC ({pages[0]}-{pages[-1]})")
+                logger.debug(f"    {peripheral_type}: {len(pages)} pages from TOC ({pages[0]}-{pages[-1]})")
             else:
-                print(f"    {peripheral_type}: Not found in TOC")
+                logger.debug(f"    {peripheral_type}: Not found in TOC")
                 page_index[peripheral_type.lower()] = []
         
         total_pages = sum(len(pages) for pages in page_index.values())
-        print(f"  Built page index from TOC: {total_pages} total page references")
+        logger.debug(f"  Built page index from TOC: {total_pages} total page references")
         
         return page_index
     
@@ -333,7 +333,7 @@ class Zynq7000Parser(BaseTRMParser):
     
     def _extract_generic_registers(self, peripheral_type: str, instance_info: Dict[str, Any], page_index: Dict[str, List[int]]) -> List[Register]:
         """Generic register extractor that works across all pages for a peripheral type."""
-        print(f"  Using generic extractor for {peripheral_type}...")
+        logger.debug(f"  Using generic extractor for {peripheral_type}...")
         
         registers = []
         peripheral_name = instance_info.get('name', '').lower()
@@ -341,7 +341,7 @@ class Zynq7000Parser(BaseTRMParser):
         # Clean module type - remove extra spaces from PDF text wrapping  
         module_type = raw_module_type.replace(' ', '').upper() if raw_module_type else ''
 
-        print(f"    peripheral_name: {peripheral_name}, type: {peripheral_type}, module_type: {module_type}")
+        logger.debug(f"    peripheral_name: {peripheral_name}, type: {peripheral_type}, module_type: {module_type}")
         
         # Use the pre-built page index to find relevant pages
         found_pages = set()
@@ -361,7 +361,7 @@ class Zynq7000Parser(BaseTRMParser):
         found_pages = sorted(list(found_pages))
 
         if found_pages:
-            print(f"    Found potential {peripheral_type} content on pages: {found_pages}") 
+            logger.debug(f"    Found potential {peripheral_type} content on pages: {found_pages}") 
         
         # Extract registers using multi-page approach with correct module type
         registers = self._extract_registers_from_multiple_pages(found_pages, module_type)
@@ -375,7 +375,7 @@ class Zynq7000Parser(BaseTRMParser):
         try:
             # Stage 1: Discover all register headings
             register_headings = self._discover_register_headings(page_numbers, peripheral_type)
-            print(f"    Stage 1: Found {len(register_headings)} register headings")
+            logger.debug(f"    Stage 1: Found {len(register_headings)} register headings")
             
             # Stage 2: Process each register individually
             for reg_heading in register_headings:
@@ -383,12 +383,12 @@ class Zynq7000Parser(BaseTRMParser):
                 if register:
                     registers.append(register)
                 else:
-                    print(f"      Warning: Failed to process register {reg_heading['name']}")
+                    logger.warning(f"      Warning: Failed to process register {reg_heading['name']}")
             
-            print(f"    Stage 2: Successfully processed {len(registers)} registers")
+            logger.debug(f"    Stage 2: Successfully processed {len(registers)} registers")
                     
         except Exception as e:
-            print(f"    Error in two-stage extraction for {peripheral_type}: {e}")
+            logger.error(f"    Error in two-stage extraction for {peripheral_type}: {e}")
             
         return registers
     
@@ -419,7 +419,7 @@ class Zynq7000Parser(BaseTRMParser):
                             'line_num': line_num,
                             'heading_text': line
                         })
-                        print(f"      Found register: {reg_name} on page {page_num}")
+                        logger.debug(f"      Found register: {reg_name} on page {page_num}")
         
         return register_headings
     
@@ -430,7 +430,7 @@ class Zynq7000Parser(BaseTRMParser):
         line_num = reg_heading['line_num']
         heading_text = reg_heading['heading_text']
         
-        print(f"      Processing register: {reg_name} start_page={start_page} line_num={line_num} heading={heading_text}")
+        logger.info(f"      Processing register: {reg_name} start_page={start_page} line_num={line_num} heading={heading_text}")
 
         # Search forwards until we find the next register header
         bounds = self._find_register_y_bounds(reg_name, start_page)
@@ -496,38 +496,9 @@ class Zynq7000Parser(BaseTRMParser):
             if not register_description and page_num < len(self.doc):
                 register_description = self._extract_register_description_from_area(page, reg_name)
             
-            # # Find bit field table for this specific register  
-            # # For the start page, use position-based matching
-            # if page_num == start_page:
-            #     # print("Start page")
-            #     # bit_field_table = self._find_bit_field_table_for_specific_register(page, reg_name)
-            #     bit_field_table = self._find_bit_field_table_after_summary(page, reg_name)
-            #     # if bit_field_table:
-            #         # print(bit_field_table.extract())
-            # else:
-            #     # For continuation pages, just find any bit field table
-            #     # print("Continuation")
-            #     bit_field_table = self._find_any_bit_field_table(page)
-            #     # print(bit_field_table.extract())
-                
-            # if bit_field_table:
-            #     page_bit_fields = self._parse_bit_field_table(bit_field_table.extract())
-            #     # print(page_bit_fields)
-            #     # for bit_field in page_bit_fields:
-            #         # print(f"lsb={bit_field.lsb}")
-            #     bit_fields.extend(page_bit_fields)
-
-            #     # Check if this page contains the start of the next register
-            #     # If so, we've found all bit fields for the current register
-            #     if self._page_contains_next_register(text, reg_name, peripheral_type.upper()):
-            #         break
-            
             # Move to next page
             current_page += 1
 
-        # for bit_field in bit_fields:
-            # print(f"bit_field={bit_field}")
-        
         # Create register if we have the minimum required info
         if register_summary or bit_fields:
             # Use register name from heading as fallback
@@ -547,10 +518,10 @@ class Zynq7000Parser(BaseTRMParser):
             for bit_field in bit_fields:
                 register.add_bit_field(bit_field)
             
-            print(f"        Created register: {display_name} with {len(bit_fields)} bit fields")
+            logger.debug(f"        Created register: {display_name} with {len(bit_fields)} bit fields")
             return register
         else:
-            print(f"        Failed to find content for register: {reg_name}")
+            logger.error(f"        Failed to find content for register: {reg_name}")
             return None
     
     def _find_register_y_bounds(self, reg_name: str, start_page: int):
@@ -567,7 +538,8 @@ class Zynq7000Parser(BaseTRMParser):
             for block in blocks:
                 (_, y0, _, y1, text, _, _) = block
                 for line in text.split('\n'):
-                    if match := re.search(r"Register\s+\(.+?\)\s+([A-Za-z0-9_]+)", line):
+                    # Look for `Register (<block>)` or `Register (<block>) <register_name>`
+                    if match := re.search(r"Register\s+\(.+?\)\s+([A-Za-z0-9_]+)?", line):
                         register_name = match.group(1)
 
                         if state == "start":
@@ -619,7 +591,7 @@ class Zynq7000Parser(BaseTRMParser):
                     if line.startswith(linestart):
                         match = regex.match(line)
                         if not match:
-                            print(f"Regex failed on line {line}")
+                            logger.error(f"Regex failed on line {line}")
                             exit(1)
                         
                         key = linestart.replace(' ', '_').lower()
@@ -630,13 +602,7 @@ class Zynq7000Parser(BaseTRMParser):
 
                         summary[key] = value
         
-        # print(f">> summary={summary}")
         return summary
-    
-    def _extract_register_description_from_text(self, text: str, reg_name: str) -> str:
-        """Extract register description from free-flowing text."""
-        # This method is now deprecated - we extract directly from page in _process_individual_register
-        return ""
     
     def _extract_register_description_from_area(self, page, reg_name: str) -> str:
         """Extract register description from the area below 'Register X Details' heading."""
@@ -740,7 +706,7 @@ class Zynq7000Parser(BaseTRMParser):
                 break
         
         if register_y_position is None:
-            print(f"        Could not find register position for {reg_name}")
+            logger.error(f"        Could not find register position for {reg_name}")
             return None
         
         # Now find bit field tables that appear after this register
@@ -948,53 +914,8 @@ class Zynq7000Parser(BaseTRMParser):
             return register
             
         except Exception as e:
-            print(f"      Error creating register from summary: {e}")
+            logger.error(f"      Error creating register from summary: {e}")
             return None
-    
-    # def _build_complete_register_from_pages(self, reg_info: Dict[str, any], page_numbers: List[int], peripheral_type: str) -> Optional[Register]:
-    #     """Build a complete register by searching for its bit field table across multiple pages."""
-    #     try:
-    #         # Find bit field table for this register across all pages
-    #         bit_fields = []
-    #         register_description = reg_info.get('description', '')
-            
-    #         for page_num in page_numbers:
-    #             if page_num >= len(self.doc):
-    #                 continue
-                    
-    #             page = self.doc[page_num]
-    #             tables = list(page.find_tables())
-    #             text = page.get_text()
-                
-    #             # Look for bit field table for this register on any page
-    #             page_bit_fields = self._find_bit_fields_for_register(reg_info, tables, text)
-    #             if page_bit_fields:
-    #                 bit_fields.extend(page_bit_fields)
-                    
-    #                 # Also extract additional description from this page
-    #                 page_description = self._extract_register_description(reg_info, text)
-    #                 if page_description and len(page_description) > len(register_description):
-    #                     register_description = page_description
-    #                 break
-            
-    #         # Create register
-    #         register = Register(
-    #             name=reg_info['register_id'],
-    #             offset=reg_info['offset'],
-    #             size=32,  # Default size
-    #             access='rw',  # Default access, could be enhanced
-    #             description=register_description
-    #         )
-            
-    #         # Add bit fields
-    #         for bit_field in bit_fields:
-    #             register.add_bit_field(bit_field)
-            
-    #         return register
-            
-    #     except Exception as e:
-    #         print(f"      Error building register {reg_info.get('register_id', 'unknown')}: {e}")
-    #         return None
     
     def _page_contains_register_details(self, reg_info: Dict[str, any], text: str) -> bool:
         """Check if a page contains detailed information for a specific register."""
@@ -1016,35 +937,6 @@ class Zynq7000Parser(BaseTRMParser):
                     return True
         
         return False
-    
-    # def _extract_registers_from_page(self, page_num: int, peripheral_type: str) -> List[Register]:
-    #     """Extract register information from a specific page using proper two-stage parsing."""
-    #     registers = []
-        
-    #     try:
-    #         page = self.doc[page_num]
-    #         tables = list(page.find_tables())
-    #         text = page.get_text()
-            
-    #         # Stage 1: Find Register Summary table (lists all registers with addresses)
-    #         register_summary = self._find_register_summary_table(tables)
-    #         if register_summary:
-    #             # Parse register definitions from summary
-    #             summary_registers = self._parse_register_summary_table(register_summary)
-                
-    #             # Stage 2: For each register, find its detailed bit field definition
-    #             for reg_info in summary_registers:
-    #                 register = self._build_complete_register(reg_info, tables, text, page_num)
-    #                 if register:
-    #                     registers.append(register)
-    #         else:
-    #             # Fallback: try to extract individual registers if no summary found
-    #             registers = self._extract_individual_registers(tables, text)
-                                
-    #     except Exception as e:
-    #         print(f"      Error processing page {page_num}: {e}")
-        
-    #     return registers
     
     def _find_register_summary_table(self, tables) -> Optional[any]:
         """Find the Register Summary table that lists all registers with addresses."""
@@ -1134,7 +1026,7 @@ class Zynq7000Parser(BaseTRMParser):
             }
             
         except Exception as e:
-            print(f"      Error parsing register summary row {row}: {e}")
+            logger.error(f"      Error parsing register summary row {row}: {e}")
             return None
     
     def _build_complete_register(self, reg_info: Dict[str, any], tables, text: str, page_num: int) -> Optional[Register]:
@@ -1162,7 +1054,7 @@ class Zynq7000Parser(BaseTRMParser):
             return register
             
         except Exception as e:
-            print(f"      Error building complete register for {reg_info.get('register_id', 'unknown')}: {e}")
+            logger.error(f"      Error building complete register for {reg_info.get('register_id', 'unknown')}: {e}")
             return None
     
     def _find_bit_fields_for_register(self, reg_info: Dict[str, any], tables, text: str) -> List:
@@ -1230,7 +1122,7 @@ class Zynq7000Parser(BaseTRMParser):
         # Double check this is actually a field table
         table_header = table_data[0]
         if table_header[0] != 'Field Name':
-            logger.warning(f"Not a field table, ignoring: {table_header}")
+            logger.debug(f"Not a field table, ignoring: {table_header}")
             return []
         
         for row in table_data[1:]:  # Skip header
@@ -1351,7 +1243,7 @@ class Zynq7000Parser(BaseTRMParser):
                 bit_fields.append(bit_field)
                 
             except Exception as e:
-                print(f"        Error parsing bit field row {row}: {e}")
+                logger.error(f"        Error parsing bit field row {row}: {e}")
                 continue
         
         return bit_fields
@@ -1475,7 +1367,7 @@ class Zynq7000Parser(BaseTRMParser):
             return register
             
         except Exception as e:
-            print(f"      Error parsing register row {row}: {e}")
+            logger.error(f"      Error parsing register row {row}: {e}")
             return None
     
     def _convert_access_type(self, access: str) -> str:
