@@ -1,6 +1,9 @@
 """Register validation using PDF TOC and register summary tables."""
 
 import re
+import pickle
+import hashlib
+from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 import pymupdf as fitz
 import logging
@@ -31,10 +34,13 @@ class PeripheralValidation:
 class RegisterValidator:
     """Validates register extraction against PDF expectations."""
     
-    def __init__(self, trm_path: str):
+    def __init__(self, trm_path: str, use_cache: bool = True):
         self.trm_path = trm_path
         self.doc = fitz.open(trm_path)
         self.parser = Zynq7000Parser(trm_path)
+        self.use_cache = use_cache
+        self.cache_dir = Path.home() / ".cache" / "xilinx_rdl"
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
     
     def validate_all_peripherals(self, soc_model, peripheral_filter=None) -> Dict[str, PeripheralValidation]:
         """Validate all peripherals against PDF expectations."""
@@ -87,8 +93,53 @@ class RegisterValidator:
         
         return validation_results
     
+    def _get_cache_key(self) -> str:
+        """Generate a cache key based on PDF file hash."""
+        hasher = hashlib.md5()
+        with open(self.trm_path, 'rb') as f:
+            # Read in chunks to avoid loading entire PDF into memory
+            for chunk in iter(lambda: f.read(8192), b''):
+                hasher.update(chunk)
+        return hasher.hexdigest()
+    
+    def _get_cache_path(self) -> Path:
+        """Get the cache file path for the current PDF."""
+        cache_key = self._get_cache_key()
+        trm_name = Path(self.trm_path).stem
+        return self.cache_dir / f"{trm_name}_{cache_key}_expected_registers.pkl"
+    
+    def _load_cached_registers(self) -> Optional[Dict[str, List[ExpectedRegister]]]:
+        """Load cached expected registers if available."""
+        cache_path = self._get_cache_path()
+        if cache_path.exists():
+            try:
+                with open(cache_path, 'rb') as f:
+                    cached_data = pickle.load(f)
+                logger.info(f"Loaded cached expected registers from {cache_path}")
+                return cached_data
+            except Exception as e:
+                logger.warning(f"Failed to load cache from {cache_path}: {e}")
+        return None
+    
+    def _save_cached_registers(self, expected_registers: Dict[str, List[ExpectedRegister]]):
+        """Save expected registers to cache."""
+        cache_path = self._get_cache_path()
+        try:
+            with open(cache_path, 'wb') as f:
+                pickle.dump(expected_registers, f)
+            logger.info(f"Saved expected registers to cache: {cache_path}")
+        except Exception as e:
+            logger.warning(f"Failed to save cache to {cache_path}: {e}")
+    
     def _extract_expected_registers(self) -> Dict[str, List[ExpectedRegister]]:
         """Extract expected registers from PDF TOC level 4 entries between Appx. A and B."""
+        
+        # Try to load from cache first
+        if self.use_cache:
+            cached_data = self._load_cached_registers()
+            if cached_data is not None:
+                return cached_data
+        
         logger.info("Extracting expected registers from PDF TOC...")
         
         toc = self.doc.get_toc()
@@ -144,6 +195,10 @@ class RegisterValidator:
         
         for peripheral_type, registers in expected_registers.items():
             logger.debug(f"  {peripheral_type}: {len(registers)} registers")
+        
+        # Save to cache for future use
+        if self.use_cache:
+            self._save_cached_registers(expected_registers)
         
         return expected_registers
     
@@ -207,3 +262,14 @@ class RegisterValidator:
                         report_lines.append(f"    ... and {len(result.missing_registers) - 10} more")
         
         return "\n".join(report_lines)
+    
+
+def main():
+    v = RegisterValidator("ug585-zynq-7000-trm.pdf")
+    e = v._extract_expected_registers()
+    for reg in e['SDIO']:
+        print(reg)
+
+if __name__ == "__main__":
+    main()
+    

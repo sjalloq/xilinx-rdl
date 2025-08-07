@@ -52,7 +52,7 @@ class Zynq7000Parser(BaseTRMParser):
             self._page_tables_cache[page_num] = list(page.find_tables())
         return self._page_tables_cache[page_num]
     
-    def _get_page_text(self, page_num: int, sort: bool = False):
+    def _get_page_text(self, page_num: int, sort: bool = True):
         """Get text for a page (cached)."""
         cache_key = (page_num, sort)
         if cache_key not in self._page_text_cache:
@@ -60,7 +60,7 @@ class Zynq7000Parser(BaseTRMParser):
             self._page_text_cache[cache_key] = page.get_text(sort=sort)
         return self._page_text_cache[cache_key]
     
-    def _get_page_blocks(self, page_num: int, sort: bool = False):
+    def _get_page_blocks(self, page_num: int, sort: bool = True):
         """Get text blocks for a page (cached)."""
         cache_key = (page_num, sort)
         if cache_key not in self._page_blocks_cache:
@@ -246,13 +246,7 @@ class Zynq7000Parser(BaseTRMParser):
         
         # Peripheral type should be derived from module_type (matches TOC headings)
         if clean_module_type:
-            # Handle special cases where module_type needs normalization
-            if clean_module_type.startswith('NIC301_ADDR_R'):
-                # Handle corrupted PDF text for NIC301 
-                peripheral_type = 'NIC301_ADDR_REGION_CTRL_REGISTERS'
-            else:
-                # Standard case: use module_type directly (uppercase with underscores)
-                peripheral_type = clean_module_type.replace(' ', '_')
+            peripheral_type = clean_module_type
         else:
             # Fallback: derive from module name (shouldn't happen with good PDF data)
             match = re.match(r'^([a-zA-Z_]+?)(\d*)$', clean_instance.lower())
@@ -449,23 +443,39 @@ class Zynq7000Parser(BaseTRMParser):
                 
             text = self._get_page_text(page_num)
             lines = text.split('\n')
-            
+            multi_line = False
+
             for line_num, line in enumerate(lines):
                 line = line.strip()
                 if not line:
                     continue
                 
-                # Look for register section headings
-                if self._is_register_section_heading(line, peripheral_type):
-                    reg_name = self._extract_register_name_from_heading(line)
-                    if reg_name:
-                        register_headings.append({
-                            'name': reg_name,
-                            'page_num': page_num,
-                            'line_num': line_num,
-                            'heading_text': line
-                        })
-                        logger.debug(f"      Found register: {reg_name} on page {page_num}")
+                # Long titles get split over two consequtive lines
+                if multi_line:
+                    multi_line = False
+                    reg_name = line.strip()
+                    register_headings.append({
+                        'name': reg_name,
+                        'page_num': page_num,
+                        'line_num': line_num,
+                        'heading_text': line
+                    })
+                    logger.debug(f"      Found register: {reg_name} on page {page_num}")
+                else:
+                    # Look for register section headings
+                    if self._is_register_section_heading(line, peripheral_type):
+                        reg_name = self._extract_register_name_from_heading(line)
+                        if reg_name:
+                            reg_name = reg_name.strip()
+                            register_headings.append({
+                                'name': reg_name,
+                                'page_num': page_num,
+                                'line_num': line_num,
+                                'heading_text': line
+                            })
+                            logger.debug(f"      Found register: {reg_name} on page {page_num}")
+                        elif reg_name is None:
+                            multi_line = True
         
         return register_headings
     
@@ -510,7 +520,7 @@ class Zynq7000Parser(BaseTRMParser):
                 page_summary = self._extract_register_summary_from_text(text, reg_name, continuation)
                 register_summary.update(page_summary)
                 register_summary_split = True
-                logging.debug(f"Register Summary: {register_summary}")
+                logging.debug(f"Register Summary: {register_summary} page: {current_page}")
             
             # Check if we have found all fields
             register_summary_complete = all([a in register_summary.keys() for a in register_summary_fields])
@@ -518,6 +528,7 @@ class Zynq7000Parser(BaseTRMParser):
 
             # Extract register description using area-based extraction
             if not register_description and page_num < len(self.doc):
+                # REVISIT: this is highly unreliable - check all RDL descriptions
                 register_description = self._extract_register_description_from_area(page_num, reg_name)
             
             # Loop over all tables within our bounding box and process bit fields
@@ -560,7 +571,7 @@ class Zynq7000Parser(BaseTRMParser):
                 access='rw',
                 description=description
             )
-            
+
             # Add bit fields
             for bit_field in bit_fields:
                 register.add_bit_field(bit_field)
@@ -634,8 +645,11 @@ class Zynq7000Parser(BaseTRMParser):
         
         # Look for the register summary block after the register name
         in_summary = continuation
+        multi_line = False
         for i, line in enumerate(lines):
             line = line.strip()
+
+            # logger.info(line)
 
             if in_summary:
                 if match := register_details.search(line):
@@ -662,10 +676,20 @@ class Zynq7000Parser(BaseTRMParser):
 
                             summary[key] = value
             else:
-                if match := register_heading.search(line):
-                    if match.group(1) == reg_name:
+                if multi_line:
+                    multi_line = False
+                    parsed_name = line.strip()
+                    if parsed_name == reg_name:
                         in_summary = True
                         continue
+                else:
+                    if match := register_heading.search(line):
+                        if match.group(1) is None:
+                            # Multi-line heading, wait until next line to confirm
+                            multi_line = True
+                        elif match.group(1) == reg_name:
+                            in_summary = True
+                            continue
 
             logger.debug(f"    Summary: reg_name={reg_name} in_summary={in_summary} ")
         
@@ -676,6 +700,8 @@ class Zynq7000Parser(BaseTRMParser):
         # Find the Details heading position using blocks
         details_y = None
         blocks = self._get_page_blocks(page_num)
+
+        logger.debug(f"    Extracting description from register {reg_name} on page {page_num}")
         
         for block in blocks:
             # block format: (x0, y0, x1, y1, "text", block_no, block_type)
@@ -687,8 +713,8 @@ class Zynq7000Parser(BaseTRMParser):
             return ""
         
         # Extract text from area below Details heading (up to 150 points down)
-        page = self.doc[page_num]
-        rect = fitz.Rect(0, details_y, page.rect.width, details_y + 150)
+        page = self.doc[page_num-1]
+        rect = fitz.Rect(0, details_y, page.rect.width, details_y + 250)
         area_text = page.get_text(clip=rect)
         
         # Clean up the extracted text
@@ -731,9 +757,9 @@ class Zynq7000Parser(BaseTRMParser):
     def _extract_register_name_from_heading(self, line: str) -> str:
         """Extract register name from heading like 'Register (UART) XUARTPS_CR_OFFSET'."""
         # Look for pattern after ") "
-        match = re.search(r'Register \([^)]+\)\s+(.+)', line, re.IGNORECASE)
+        match = re.search(r'Register \([^)]+\)\s*(.+)?', line, re.IGNORECASE)
         if match:
-            return match.group(1).strip()
+            return match.group(1)
         return ""
     
     def _parse_bit_field_table(self, table_data) -> List:
@@ -795,7 +821,7 @@ class Zynq7000Parser(BaseTRMParser):
                         field_name = re.sub(r'\s*\([^)]+\)$', '', raw_field_name).replace(' ', '').replace('\n', '')
                     else:
                         # Clean up field name (remove line breaks and extra spaces)
-                        field_name = field_name.replace('\n', '').replace(' ', '_')
+                        field_name = field_name.replace('\n', '').replace(' ', '')
                 
                 # Fix column wrapper names
                 instance_name = instance_name.replace(' ', '')

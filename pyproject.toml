@@ -43,6 +43,7 @@ cli = [
 
 [project.scripts]
 xilinx-rdl = "xilinx_rdl.cli.main:cli"
+xilinx-rdl-validate = "xilinx_rdl.cli.validate_rdl:main"
 
 [project.urls]
 Homepage = "https://github.com/shareefj/xilinx-rdl"

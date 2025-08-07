@@ -40,8 +40,8 @@ $(OUTDIR)/zynq7000_top.rdl: $(RDL_FILES)
 validate: $(OUTDIR)/zynq7000_top.rdl
 	@echo "Validating SystemRDL syntax..."
 	@peakrdl dump $< > /dev/null && echo "✓ SystemRDL syntax validation passed!"
-	@echo "Running comprehensive register validation..."
-	@source .venv/bin/activate && python validate_registers.py $(TRM)
+	@echo "Validating generated RDL against PDF expectations..."
+	@source .venv/bin/activate && xilinx-rdl-validate $(TRM) --rdl-dir $(OUTDIR)
 
 # Clean build artifacts
 clean:
@@ -50,10 +50,5 @@ clean:
 # Performance profiling for individual peripherals
 profile-%: $(TRM)
 	$(CLI) $(TRM) --peripherals $* --profile --profile-top 10 -o /tmp/test_$*.rdl
-
-# Test comprehensive validation on a small subset
-validate-test:
-	@echo "Testing comprehensive validation on UART peripheral..."
-	@source .venv/bin/activate && python validate_registers.py $(TRM) --peripherals UART -v
 
 .PHONY: all clean validate validate-test
