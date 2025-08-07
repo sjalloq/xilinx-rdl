@@ -2,6 +2,7 @@
 # Usage: make -j8 all
 
 TRM = ug585-zynq-7000-trm.pdf
+TRM_URL = https://docs.amd.com/v/u/en-US/ug585-zynq-7000-trm
 OUTDIR = build/peripherals
 CLI = source .venv/bin/activate && python -m xilinx_rdl.cli.main
 
@@ -17,7 +18,21 @@ PERIPHERALS ?= AXI_HP CAN CORTEXA9_PMU CTI DAP DDRC DEVCFG DMAC ETB \
 RDL_FILES = $(patsubst %,$(OUTDIR)/%.rdl,$(PERIPHERALS))
 
 # Default target
-all: $(OUTDIR) $(RDL_FILES) $(OUTDIR)/zynq7000_top.rdl
+all: $(TRM) $(OUTDIR) $(RDL_FILES) $(OUTDIR)/zynq7000_top.rdl
+
+# Download TRM PDF if not present
+$(TRM):
+	@echo "Downloading Zynq-7000 TRM..."
+	@if command -v wget >/dev/null 2>&1; then \
+		wget "$(TRM_URL)" -O "$(TRM)" --progress=bar:force; \
+	elif command -v curl >/dev/null 2>&1; then \
+		curl -L "$(TRM_URL)" -o "$(TRM)" --progress-bar; \
+	else \
+		echo "Error: Neither wget nor curl found. Please install one of them or manually download:"; \
+		echo "$(TRM_URL)"; \
+		exit 1; \
+	fi
+	@echo "TRM downloaded successfully: $(TRM)"
 
 # Create output directory
 $(OUTDIR):
@@ -33,7 +48,7 @@ $(OUTDIR)/%.rdl: $(TRM) | $(OUTDIR)
 # Generate top-level RDL that includes all peripherals
 $(OUTDIR)/zynq7000_top.rdl: $(RDL_FILES)
 	@echo "Generating top-level SystemRDL..."
-	source .venv/bin/activate && python generate_top.py $(OUTDIR) > $@
+	source .venv/bin/activate && python -m xilinx_rdl.tools.generate_top $(OUTDIR) > $@
 	@echo "Top-level SystemRDL generated: $@"
 
 # Validate the complete SystemRDL  
@@ -48,8 +63,15 @@ clean:
 	rm -rf $(OUTDIR)
 	rm -f *.log *.rdl
 
+# Clean everything including downloaded TRM
+clean-all: clean
+	rm -f $(TRM)
+
+# Download TRM only
+download-trm: $(TRM)
+
 # Performance profiling for individual peripherals
 profile-%: $(TRM)
 	$(CLI) $(TRM) --peripherals $* --profile --profile-top 10 -o /tmp/test_$*.rdl
 
-.PHONY: all clean validate validate-test
+.PHONY: all clean clean-all download-trm validate validate-test
