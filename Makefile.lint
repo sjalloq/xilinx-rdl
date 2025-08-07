@@ -53,6 +53,25 @@ clean:
 	@find . -type d -name ".mypy_cache" -exec rm -rf {} + 2>/dev/null || true
 	@find . -type d -name ".ruff_cache" -exec rm -rf {} + 2>/dev/null || true
 
-# Quick check before commit
-pre-commit: format lint type-check test
-	@echo "✓ All checks passed! Ready to commit."
+# Quick check before commit (using pre-commit hooks)
+pre-commit:
+	@echo "Running pre-commit hooks..."
+	@source .venv/bin/activate && pre-commit run --all-files
+	@echo "✓ All pre-commit checks passed!"
+
+# Install pre-commit hooks
+install-hooks:
+	@echo "Installing pre-commit hooks..."
+	@source .venv/bin/activate && pip install pre-commit
+	@source .venv/bin/activate && pre-commit install
+	@echo "✓ Pre-commit hooks installed!"
+
+# Update pre-commit hooks to latest versions
+update-hooks:
+	@echo "Updating pre-commit hooks..."
+	@source .venv/bin/activate && pre-commit autoupdate
+	@echo "✓ Pre-commit hooks updated!"
+
+# Old-style manual checks (kept for compatibility)
+manual-check: format lint type-check test
+	@echo "✓ All manual checks passed! Ready to commit."

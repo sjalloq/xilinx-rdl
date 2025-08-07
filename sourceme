@@ -1,11 +1,68 @@
+#!/bin/bash
+# Source this file to set up the development environment
+# Usage: source sourceme
+
 VENV=.venv
 
+echo "Setting up xilinx-rdl development environment..."
+
+# Create virtual environment if it doesn't exist
 if [[ ! -d $VENV ]]; then
+    echo "Creating Python virtual environment..."
     python3 -m venv $VENV
     . $VENV/bin/activate
+
+    echo "Upgrading pip..."
     pip install -U pip wheel
+
+    echo "Installing dependencies..."
     pip install -r requirements.txt
     pip install -e ".[dev,cli]"
 else
     . $VENV/bin/activate
 fi
+
+# Install/update pre-commit if in a git repository
+if [ -d ".git" ]; then
+    # Install pre-commit if not already installed
+    if ! command -v pre-commit &> /dev/null; then
+        echo "Installing pre-commit..."
+        pip install pre-commit --quiet
+    fi
+
+    # Install pre-commit hooks if not already installed
+    if [ ! -f ".git/hooks/pre-commit" ]; then
+        echo "Installing pre-commit hooks..."
+        pre-commit install
+        echo "✓ Pre-commit hooks installed (will run automatically on git commit)"
+    fi
+
+    # Initialize pre-commit environments if not already done
+    if [ ! -d ".git/pre-commit-cache" ]; then
+        echo "Initializing pre-commit environments (first time setup)..."
+        pre-commit run --all-files &> /dev/null || true
+        echo "✓ Pre-commit ready"
+    fi
+fi
+
+# Set up useful aliases for this session
+alias lint="pre-commit run --all-files"
+alias lint-file="pre-commit run --files"
+alias format="black src/ tests/ && ruff check src/ tests/ --fix"
+alias test="pytest tests/ -v"
+alias test-cov="pytest tests/ -v --cov=xilinx_rdl --cov-report=term-missing"
+alias validate="make validate"
+alias build-rdl="make -j8 all"
+
+# Display environment info
+echo ""
+echo "✓ Environment activated: $VIRTUAL_ENV"
+echo "✓ Python: $(python --version)"
+echo ""
+echo "Useful aliases available:"
+echo "  lint        - Run all linters"
+echo "  format      - Auto-format code"
+echo "  test        - Run tests"
+echo "  validate    - Validate RDL files"
+echo "  build-rdl   - Build all RDL files"
+echo ""
