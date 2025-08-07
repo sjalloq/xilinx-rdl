@@ -46,6 +46,7 @@ validate: $(OUTDIR)/zynq7000_top.rdl
 # Clean build artifacts
 clean:
 	rm -rf $(OUTDIR)
+	rm -f *.log *.rdl
 
 # Performance profiling for individual peripherals
 profile-%: $(TRM)
