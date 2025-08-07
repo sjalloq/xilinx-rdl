@@ -1,4 +1,39 @@
-peakrdl
-PyMuPDF
-repopack
-pandas
+# Core dependencies
+PyMuPDF==1.26.3              # PDF parsing
+peakrdl==1.4.0               # SystemRDL compiler and tools
+pandas==2.3.1                # Data manipulation for tables
+
+# PeakRDL ecosystem (installed with peakrdl)
+peakrdl-cli==1.4.0           # Command-line interface
+peakrdl-html==2.11.0         # HTML documentation generator
+peakrdl-ipxact==3.5.0        # IP-XACT import/export
+peakrdl-regblock==1.1.1      # Register block generator
+peakrdl-systemrdl==1.0.0    # SystemRDL support
+peakrdl-uvm==2.3.0           # UVM register model generator
+peakrdl-cheader==1.0.0       # C header generator
+systemrdl-compiler==1.29.3   # Core SystemRDL compiler
+
+# CLI and UI
+click==8.2.1                 # Command-line interface framework
+rich==14.1.0                 # Rich terminal output
+
+# Development tools
+black==25.1.0                # Code formatter
+ruff==0.12.7                 # Fast Python linter
+mypy==1.17.1                 # Static type checker
+mypy-extensions==1.1.0       # MyPy extensions
+
+# Testing
+pytest==8.4.1                # Testing framework
+pytest-cov==6.2.1            # Coverage plugin for pytest
+coverage==7.10.2             # Code coverage measurement
+
+# Supporting libraries (dependencies of main packages)
+numpy==2.3.2                 # Required by pandas
+python-dateutil==2.9.0.post0 # Required by pandas
+pytz==2025.2                 # Required by pandas
+tzdata==2025.2               # Required by pandas
+jinja2==3.1.6                # Template engine (used by peakrdl)
+markdown==3.8.2              # Markdown processing (used by peakrdl-html)
+colorama==0.4.6              # Cross-platform colored terminal text
+antlr4-python3-runtime==4.13.2  # Parser runtime (used by systemrdl-compiler)

@@ -1,0 +1,58 @@
+# Makefile for code quality tools
+# Usage: make -f Makefile.lint all
+
+.PHONY: all format lint type-check test clean
+
+# Run all checks
+all: format lint type-check
+
+# Format code with black
+format:
+	@echo "Formatting code with Black..."
+	@source .venv/bin/activate && black src/ tests/ --check --diff || \
+		(echo "Run 'make -f Makefile.lint format-fix' to auto-format" && exit 1)
+
+# Auto-fix formatting
+format-fix:
+	@echo "Auto-formatting code with Black..."
+	@source .venv/bin/activate && black src/ tests/
+
+# Lint with ruff
+lint:
+	@echo "Linting with Ruff..."
+	@source .venv/bin/activate && ruff check src/ tests/
+
+# Auto-fix linting issues
+lint-fix:
+	@echo "Auto-fixing linting issues with Ruff..."
+	@source .venv/bin/activate && ruff check src/ tests/ --fix
+
+# Type checking with mypy
+type-check:
+	@echo "Type checking with MyPy..."
+	@source .venv/bin/activate && mypy src/ --ignore-missing-imports || \
+		(echo "Type checking failed - consider adding type hints" && exit 1)
+
+# Run tests
+test:
+	@echo "Running tests with pytest..."
+	@source .venv/bin/activate && pytest tests/ -v
+
+# Run tests with coverage
+test-cov:
+	@echo "Running tests with coverage..."
+	@source .venv/bin/activate && pytest tests/ -v --cov=xilinx_rdl --cov-report=term-missing
+
+# Clean up
+clean:
+	@echo "Cleaning up..."
+	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	@find . -type f -name "*.pyc" -delete
+	@find . -type f -name ".coverage" -delete
+	@find . -type d -name ".pytest_cache" -exec rm -rf {} + 2>/dev/null || true
+	@find . -type d -name ".mypy_cache" -exec rm -rf {} + 2>/dev/null || true
+	@find . -type d -name ".ruff_cache" -exec rm -rf {} + 2>/dev/null || true
+
+# Quick check before commit
+pre-commit: format lint type-check test
+	@echo "✓ All checks passed! Ready to commit."

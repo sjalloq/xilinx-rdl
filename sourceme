@@ -5,6 +5,7 @@ if [[ ! -d $VENV ]]; then
     . $VENV/bin/activate
     pip install -U pip wheel
     pip install -r requirements.txt
+    pip install -e ".[dev,cli]"
 else
     . $VENV/bin/activate
 fi

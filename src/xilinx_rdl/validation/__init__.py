@@ -1,5 +1,5 @@
 """Validation utilities for xilinx-rdl package."""
 
-from .register_validator import RegisterValidator, PeripheralValidation, ExpectedRegister
+from .register_validator import ExpectedRegister, PeripheralValidation, RegisterValidator
 
-__all__ = ['RegisterValidator', 'PeripheralValidation', 'ExpectedRegister']
+__all__ = ["RegisterValidator", "PeripheralValidation", "ExpectedRegister"]

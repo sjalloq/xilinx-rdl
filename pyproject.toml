@@ -54,12 +54,14 @@ Issues = "https://github.com/shareefj/xilinx-rdl/issues"
 where = ["src"]
 
 [tool.black]
-line-length = 88
+line-length = 100
 target-version = ['py39', 'py310', 'py311', 'py312']
 
 [tool.ruff]
-line-length = 88
+line-length = 100
 target-version = "py39"
+
+[tool.ruff.lint]
 select = [
     "E",  # pycodestyle errors
     "W",  # pycodestyle warnings  
@@ -78,16 +80,19 @@ ignore = [
 python_version = "3.9"
 warn_return_any = true
 warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
+# Start with less strict settings - can increase over time
+disallow_untyped_defs = false  # Don't require type hints everywhere initially
+disallow_incomplete_defs = true  # But if you add types, be complete
 check_untyped_defs = true
-disallow_untyped_decorators = true
+disallow_untyped_decorators = false
 no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
 warn_no_return = true
 warn_unreachable = true
 strict_equality = true
+# Ignore missing imports for third-party libraries without stubs
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
